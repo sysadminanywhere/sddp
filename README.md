@@ -106,6 +106,8 @@ docker compose -f docker-compose.prod.yml logs -f app
 
 `docker-compose.prod.yml` publishes the application only on `127.0.0.1:8080` and keeps PostgreSQL on an internal network with data in the `sddp-postgres` volume. `POSTGRES_PASSWORD` is required — do not reuse a password from an example.
 
+Pushes and pull requests targeting `develop` or `main` run CI, including RFC API checks against PostgreSQL. The `develop` branch never publishes Docker images.
+
 To install from Docker Hub, select an image tag that has already been published. GitHub Actions pushes images when `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are configured. Builds from `main` publish `<version>-<sha>`. Git release tags publish the version, minor series, and `latest`. For reproducible deployments, pin the image by digest or use a commit-specific tag.
 
 ```bash

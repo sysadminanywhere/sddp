@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 env:
   REGISTRY_DOCKERHUB: docker.io
@@ -91,6 +91,17 @@ jobs:
           SddP_DB_USERNAME: sddp
           SddP_DB_PASSWORD: sddp
 
+      - name: Verify RFC revisions and architecture proposals
+        env:
+          SDDP_SPECIFICATIONS_ENABLED: "true"
+          SDDP_TEST_ORIGIN: http://127.0.0.1:18741
+        run: |
+          java -jar target/*.jar --server.address=127.0.0.1 --server.port=18741 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 2 -fsS "$SDDP_TEST_ORIGIN/actuator/health"
+          node scripts/test-specifications.mjs
+
       - name: Verify HTTPS gateway authentication and Origin checks
         run: bash scripts/test-gateway.sh
 
@@ -121,7 +132,7 @@ jobs:
   docker:
     needs: [test, docker-plugin-test, kubernetes-plugin-test, security]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
     env:
