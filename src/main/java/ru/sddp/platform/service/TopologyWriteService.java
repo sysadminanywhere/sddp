@@ -74,6 +74,25 @@ public class TopologyWriteService {
         var connection = connections.lockByIdAndProjectId(connectionId, projectId)
             .orElseThrow(() -> new ResourceNotFoundException("Connection not found: " + connectionId));
         environments.requireWritable(projectId, connection.getEnvironment(), confirmProtected);
+        var plan = planRebind(connection, request);
+        connection.update(connection.getEnvironment(), connection.getSource(), connection.getTarget(), connection.getSourceApi(),
+            plan.target(), connection.getTransportType(), plan.settings(), plan.mapping());
+        return edge(connection);
+    }
+
+    private record RebindPlan(ServiceApi target, JsonNode settings, JsonNode mapping) {}
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewRebind(UUID projectId, UUID connectionId,
+                                        TopologyRequests.RebindTargetVersionRequest request) {
+        var connection = requireConnection(projectId, connectionId);
+        var plan = planRebind(connection, request);
+        return new ApiModels.Edge(connectionId, connection.getSource().getId(), connection.getTarget().getId(),
+            apiId(connection.getSourceApi()), plan.target().getId(), apiLabel(connection.getSourceApi()),
+            apiLabel(plan.target()), connection.getTransportType(), plan.settings(), plan.mapping());
+    }
+
+    private RebindPlan planRebind(TopologyConnection connection, TopologyRequests.RebindTargetVersionRequest request) {
         var previous = connection.getTargetApi();
         if (previous == null || !previous.getId().equals(request.expectedTargetApiId())) {
             throw new CompatibilityViolationException("The connection target changed. Reload the connection and retry.");
@@ -96,9 +115,7 @@ public class TopologyWriteService {
         }
         JsonNode settings = rebindSettings(connection, previous, next);
         validateTransport(connection.getEnvironment(), connection.getTransportType(), settings, mapping);
-        connection.update(connection.getEnvironment(), connection.getSource(), connection.getTarget(), connection.getSourceApi(),
-            next, connection.getTransportType(), settings, mapping);
-        return edge(connection);
+        return new RebindPlan(next, settings, mapping);
     }
 
     private JsonNode rebindSettings(TopologyConnection connection, ServiceApi previous, ServiceApi next) {

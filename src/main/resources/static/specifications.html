@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feature RFC · SDDP</title>
+  <link rel="stylesheet" href="/app.css">
+  <style>
+    #fields .tiptap { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
+    #fields .tiptap:focus { outline: 2px solid #5096e5 }
+    #fields td, #fields th { border:1px solid currentColor; padding:.25rem .6rem }
+    #fields table { border-collapse:collapse }
+    #fields pre { white-space:pre-wrap }
+    #fields .comparison { border-left:3px solid #5096e5; padding-left:1rem }
+  </style>
+</head>
+<body>
+  <div id="app-shell"></div>
+  <main class="page">
+    <a id="back"></a>
+    <h1 id="heading"></h1>
+    <form class="card button-row" id="create">
+      <input id="title" maxlength="240" required>
+      <select id="template"></select>
+      <button id="submit" disabled></button>
+    </form>
+    <div id="list" class="button-row section-gap"></div>
+    <p id="feedback" role="status"></p>
+    <section id="workspace" class="card" hidden>
+      <div class="card-head"><h2 id="name"></h2><button class="secondary" id="export">Markdown ↓</button></div>
+      <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button></div>
+      <p class="hint" id="notice" role="status"></p>
+      <details>
+        <summary id="architecture"></summary>
+        <div class="button-row">
+          <button id="capture"></button>
+          <select id="baselines"></select>
+          <button id="compare" class="secondary"></button>
+        </div>
+        <div id="differences" aria-live="polite"></div>
+      </details>
+      <div id="fields" class="form section-gap"></div>
+    </section>
+  </main>
+  <script src="/i18n.js"></script>
+  <script src="/common.js"></script>
+  <script src="/spec-editor/editor.js"></script>
+  <script src="/specifications.js"></script>
+</body>
+</html>

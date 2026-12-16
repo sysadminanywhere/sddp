@@ -31,6 +31,15 @@ public class ProjectController {
     @GetMapping("/{projectId}")
     public ApiModels.ProjectResponse get(@PathVariable UUID projectId) { return projects.get(projectId); }
 
+    @org.springframework.beans.factory.annotation.Value("${sddp.specifications.enabled:false}")
+    private boolean specificationsEnabled;
+
+    @GetMapping("/{projectId}/features")
+    public java.util.Map<String, Boolean> features(@PathVariable UUID projectId) {
+        projects.require(projectId);
+        return java.util.Map.of("specifications", specificationsEnabled);
+    }
+
     @DeleteMapping("/{projectId}") @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID projectId) { projects.delete(projectId); }
 

@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+
+const origin = new URL(process.env.SDDP_TEST_ORIGIN);
+if (!['localhost', '127.0.0.1'].includes(origin.hostname)) throw Error('Use an isolated local server');
+const projects = new URL('/api/v1/projects', origin);
+const created = [];
+async function createProject() {
+  const response = await fetch(projects, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({name:'rfc204-' + randomUUID()})
+  });
+  assert.equal(response.status, 201);
+  const url = projects + '/' + (await response.json()).id;
+  created.push(url);
+  return url + '/specifications';
+}
+
+try {
+  const base = await createProject();
+  const other = await createProject();
+  const response = await fetch(base, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({title:'RFC-204',russian:true})
+  });
+  assert.ok(response.ok, String(response.status));
+  const spec = await response.json();
+  assert.equal(spec.document.blocks.length,5);
+  const url = base + '/' + spec.id;
+  for (const [template,heading] of [['adr','Context'],['integration','Participants'],['change-request','Reason']]) {
+    const result = await fetch(base,{method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({title:template,template})});
+    assert.equal((await result.json()).document.blocks[0].markdown.trim(),'## '+heading);
+  }
+  const save = (body,tag=response.headers.get('etag')) => fetch(url,{
+    method:'PATCH', headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(body)
+  });
+  const doc = structuredClone(spec.document);
+  doc.blocks[0].markdown += 'REQ-001';
+  const results = await Promise.all([save(doc),save(spec.document)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,412]);
+  const current = await fetch(url);
+  assert.deepEqual((await current.json()).document,results[0].ok ? doc : spec.document);
+  assert.deepEqual(await (await fetch(url+'?version=1')).json(),spec);
+  assert.equal((await fetch(other+'/'+spec.id)).status,404);
+  assert.equal((await save({...doc,blocks:[doc.blocks[0],doc.blocks[0]]},current.headers.get('etag'))).status,400);
+  assert.equal((await (await fetch(url+'/revisions')).json()).length,2);
+  const capture = async () => {
+    const r = await fetch(url+'/change-sets?version=2',{method:'POST'});
+    assert.ok(r.ok,await r.clone().text());
+    return r.json();
+  };
+  const [first,second] = await Promise.all([capture(),capture()]);
+  assert.equal(first.id,second.id);
+  const path = '/change-sets/'+first.id+'/preview';
+  const project = base.slice(0,-'/specifications'.length);
+  const preview = async () => (await fetch(project+path)).json();
+  assert.deepEqual(await preview(),{changes:[],stale:false,proposals:[]});
+  assert.equal((await fetch(other.slice(0,-'/specifications'.length)+path)).status,404);
+  const service = await fetch(project+'/services',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'Billing',serviceType:'CORE'})});
+  assert.ok(service.ok);
+  const drift = await preview();
+  assert.equal(drift.stale,true);
+  assert.equal(drift.changes[0].current.name,'Billing');
+  assert.notEqual((await capture()).base_id,first.base_id);
+  const post = async (path,body) => {
+    const r = await fetch(project+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.ok(r.ok,path+' '+await r.clone().text());
+    return r.json();
+  };
+  const target = await service.json();
+  const source = await post('/services',{name:'Orders',serviceType:'CORE'});
+  const createApi = version => post('/services/'+target.id+'/apis',{
+    name:'pay',version,pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
+  });
+  const v1 = await createApi('1');
+  const v2 = await createApi('2');
+  const edge = await post('/connections',{environment:'DEV',sourceServiceId:source.id,
+    targetServiceId:target.id,targetApiId:v1.id,transportType:'REST',
+    connectionSettings:{host:'billing',port:8080,target_endpoint:'/payments'}});
+  const set = await capture();
+  const before = await post('/snapshot',{});
+  const operation = {connectionId:edge.id,rebind:{expectedTargetApiId:v1.id,targetApiId:v2.id}};
+  const resource = '/change-sets/'+set.id;
+  assert.equal((await post(resource+'/operations',operation)).targetApiId,v2.id);
+  const diff = async env => (await fetch(project+resource+'/preview?environment='+env)).json();
+  assert.equal((await diff('DEV')).proposals[0].targetApiId,v2.id);
+  assert.equal((await diff('PROD')).proposals.length,0);
+  const discard = resource+'/operations/'+edge.id;
+  assert.equal((await fetch(other.slice(0,-'/specifications'.length)+discard,{method:'DELETE'})).status,404);
+  assert.equal((await fetch(project+discard,{method:'DELETE'})).status,204);
+  assert.equal((await diff('DEV')).proposals.length,0);
+  assert.deepEqual(await post('/snapshot',{}),before);
+  const stale = await fetch(project+'/change-sets/'+first.id+'/operations',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(operation)});
+  assert.equal(stale.status,409);
+  console.log('RFC-204: revisions, isolation, duplicate blocks and concurrent saves passed');
+} finally {
+  for (const project of created) assert.ok((await fetch(project,{method:'DELETE'})).ok);
+}

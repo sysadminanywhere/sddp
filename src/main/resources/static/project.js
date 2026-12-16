@@ -199,6 +199,16 @@
   }
 
   async function loadProjectData() {
+    const specs = byId('specifications');
+    specs.hidden = true;
+    const selected = state.projectId;
+    if (selected) api(projectBase() + '/features').then(response => {
+      if (response.specifications && state.projectId === selected) {
+        specs.href = '/specifications.html?projectId=' + encodeURIComponent(selected);
+        specs.textContent = window.I18N.language === 'ru' ? 'Спецификации' : 'Specifications';
+        specs.hidden = false;
+      }
+    }).catch(() => {});
     if (!requireProject()) {
       project = null; services = []; apis = []; environments = []; topology = { nodes: [], edges: [] };
       state.environments = [];

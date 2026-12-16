@@ -74,6 +74,18 @@ Authentication is disabled by default. For remote browser access, put the applic
 
 ---
 
+## Experimental specification editor
+
+Set `SDDP_SPECIFICATIONS_ENABLED=true` before starting the server. Open a project and select **Specifications**. Choose Feature RFC, ADR, Integration Specification or Change Request. Markdown blocks autosave to PostgreSQL. Select a previous revision to compare changed blocks with the latest revision. Export local edits before reloading after a conflict.
+
+Use **Rich view** for visual editing. Switching views preserves the original Markdown until edited. HTML stays in plain text and Mermaid stays in fenced code blocks. Under **Architecture history**, capture a baseline for the saved revision and compare it with the current project. This comparison does not apply changes.
+
+For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
+
+The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.
+
+To test against a disposable local instance, set `SDDP_TEST_ORIGIN` to its origin, then run `node scripts/test-specifications.mjs` and `node scripts/playwright-specifications.cjs` (requires Playwright and Chromium).
+
 ## Install
 
 Both options run the same image: Java 21 runtime, non-root user, Flyway migrations applied on startup, HTTP on port 8080. They need a PostgreSQL 16 database with a user that may create tables in the target schema.
@@ -198,6 +210,7 @@ Each plugin Job has limits of 1 CPU, 512 MiB memory and 32 MiB ephemeral storage
 |----------|-------------|
 | [Technical Reference](TECHNICAL.md) | API reference, data model, configuration, deployment |
 | [Roadmap to 1.0](docs/ROADMAP_1.0.md) | Integration artifacts, isolated delivery, and transport plugins |
+| [SDD and architecture implementation plan](docs/SDD_ARCHITECTURE_PLAN.md) | Proposed workflow from requirements and topology changes to review, merge requests, and verification (Russian) |
 | [Isolated Docker installation](docs/AIRGAP.md) | Transfer images and build Java artifacts without network access |
 
 ---

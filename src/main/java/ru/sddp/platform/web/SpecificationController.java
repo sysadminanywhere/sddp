@@ -1,0 +1,120 @@
+package ru.sddp.platform.web;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.security.Principal;
+import java.util.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import ru.sddp.platform.service.ProjectService;
+import ru.sddp.platform.service.ResourceNotFoundException;
+import tools.jackson.databind.ObjectMapper;
+
+@RestController
+@RequestMapping("/api/v1/projects/{projectId}/specifications")
+@ConditionalOnProperty(name = "sddp.specifications.enabled", havingValue = "true")
+public class SpecificationController {
+    public record Create(@NotBlank @Size(max=240) String title, Boolean russian, String template) {}
+    public record Block(@NotNull UUID id, @NotNull @Size(max=200000) String markdown) {}
+    public record Document(@Min(1) @Max(1) int format, @NotEmpty @Size(max=500) List<@NotNull @Valid Block> blocks) {}
+
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final ProjectService projects;
+
+    public SpecificationController(JdbcTemplate db, ObjectMapper json, ProjectService projects) {
+        this.db = db;
+        this.json = json;
+        this.projects = projects;
+    }
+
+    @GetMapping
+    public List<Map<String,Object>> list(@PathVariable UUID projectId) {
+        projects.require(projectId);
+        return db.queryForList("select id,title,version,template_version from specifications where project_id=? order by title,id", projectId);
+    }
+
+    @PostMapping
+    @Transactional
+    public ResponseEntity<?> create(@PathVariable UUID projectId, @Valid @RequestBody Create input, Principal user) {
+        projects.require(projectId);
+        UUID id = UUID.randomUUID();
+        String template = Objects.requireNonNullElse(input.template(), "feature-rfc");
+        var headings = switch (template) {
+            case "feature-rfc" -> Boolean.TRUE.equals(input.russian())
+                ? List.of("Бизнес-цель","Пользовательский сценарий","API-контракты","Нефункциональные требования","Критерии приёмки")
+                : List.of("Business goal","User flow","API contracts","Non-functional requirements","Acceptance criteria");
+            case "adr" -> Boolean.TRUE.equals(input.russian())
+                ? List.of("Контекст","Варианты","Решение","Последствия")
+                : List.of("Context","Options","Decision","Consequences");
+            case "integration" -> Boolean.TRUE.equals(input.russian())
+                ? List.of("Участники","Контракты","Маппинг","Обработка ошибок","Приёмка")
+                : List.of("Participants","Contracts","Mapping","Error handling","Acceptance");
+            case "change-request" -> Boolean.TRUE.equals(input.russian())
+                ? List.of("Причина","Изменения","Влияние","План отката")
+                : List.of("Reason","Changes","Impact","Rollback plan");
+            default -> throw new IllegalArgumentException("Unknown specification template");
+        };
+        var blocks = headings.stream().map(h -> new Block(UUID.randomUUID(), "## " + h + "\n\n")).toList();
+        db.update("insert into specifications(id,project_id,title,template_version) values (?,?,?,?)",
+            id,projectId,input.title().strip(),template + "@1");
+        append(projectId,id,1,new Document(1,blocks),user);
+        return read(projectId,id,1L);
+    }
+
+    @GetMapping("/{id}/revisions")
+    public List<Map<String,Object>> history(@PathVariable UUID projectId, @PathVariable UUID id) {
+        return db.queryForList("""
+            select version,author,created_at from spec_revisions
+            where project_id=? and spec_id=? order by version desc
+            """,projectId,id);
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<?> read(@PathVariable UUID projectId, @PathVariable UUID id,
+                                  @RequestParam(required=false) Long version) {
+        var rows = db.queryForList("""
+            select s.id,s.title,r.version,r.document::text as document from specifications s
+            join spec_revisions r on r.project_id=s.project_id and r.spec_id=s.id
+            where s.project_id=? and s.id=? and r.version=coalesce(?,s.version)
+            """,projectId,id,version);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Specification revision not found");
+        var row = rows.getFirst();
+        row.put("document",json.readTree((String)row.get("document")));
+        return ResponseEntity.ok().eTag(tag(id,(Long)row.get("version"))).body(row);
+    }
+
+    @PatchMapping("/{id}")
+    @Transactional
+    public ResponseEntity<?> save(@PathVariable UUID projectId, @PathVariable UUID id,
+                                  @RequestHeader("If-Match") String expected,
+                                  @Valid @RequestBody Document document, Principal user) {
+        if (document.blocks().stream().map(Block::id).distinct().count() != document.blocks().size())
+            throw new IllegalArgumentException("Duplicate block ID");
+        var versions = db.queryForList("""
+            select version from specifications where project_id=? and id=? for update
+            """,Long.class,projectId,id);
+        if (versions.isEmpty()) throw new ResourceNotFoundException("Specification not found");
+        long current = versions.getFirst();
+        if (!tag(id,current).equals(expected))
+            throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
+        db.update("update specifications set version=version+1 where project_id=? and id=?",projectId,id);
+        append(projectId,id,current+1,document,user);
+        return read(projectId,id,current+1);
+    }
+
+    private static String tag(UUID id,long version) {
+        return "\"" + id + "-" + version + "\"";
+    }
+
+    private void append(UUID project, UUID id, long version, Document document, Principal user) {
+        db.update("""
+            insert into spec_revisions(project_id,spec_id,version,author,document)
+            values (?,?,?,?,cast(? as jsonb))
+            """,project,id,version,user == null ? "local" : user.getName(),json.writeValueAsString(document));
+    }
+}

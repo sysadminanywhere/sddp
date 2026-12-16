@@ -54,7 +54,7 @@ jobs:
           npm ci
           npm audit --audit-level=moderate
           npm run build
-          git diff --exit-code -- ../src/main/resources/static/flow/graph.js ../src/main/resources/static/flow/graph.css
+          git diff --exit-code -- ../src/main/resources/static/flow/graph.js ../src/main/resources/static/flow/graph.css ../src/main/resources/static/spec-editor/editor.js
 
       - name: Validate Kubernetes manifest schema without a cluster
         run: docker run --rm -v "${{ github.workspace }}:/work" -w /work ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary deploy/kubernetes.yaml
