@@ -15,7 +15,8 @@ FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
 # Create non-root user
-RUN addgroup -g 1000 -S sddp && adduser -u 1000 -S sddp -G sddp
+RUN apk upgrade --no-cache \
+    && addgroup -g 1000 -S sddp && adduser -u 1000 -S sddp -G sddp
 
 # Copy built jar
 COPY --from=build /app/target/*.jar app.jar
