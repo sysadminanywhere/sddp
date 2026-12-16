@@ -39,16 +39,49 @@ public class TopologyWriteService {
                                         boolean confirmProtected) {
         Project project = projects.require(projectId);
         String environment = environments.requireWritable(projectId, request.environment(), confirmProtected).getCode();
+        var connection = planConnection(project, environment, request, java.util.Map.of());
+        connections.save(connection);
+        return edge(connection);
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewConnection(UUID projectId, UUID localId, TopologyRequests.CreateConnectionRequest request,
+                                             java.util.Map<UUID,ServiceApi> drafts) {
+        var project = projects.require(projectId);
+        String env = environments.require(projectId, request.environment()).getCode();
+        var c = planConnection(project, env, request, drafts);
+        return new ApiModels.Edge(localId, request.sourceServiceId(), request.targetServiceId(),
+            request.sourceApiId(), request.targetApiId(), apiLabel(c.getSourceApi()), apiLabel(c.getTargetApi()),
+            c.getTransportType(), c.getConnectionSettings(), c.getMappingRules());
+    }
+
+    private TopologyConnection planConnection(Project project, String environment,
+            TopologyRequests.CreateConnectionRequest request, java.util.Map<UUID,ServiceApi> drafts) {
+        UUID projectId = project.getId();
         validateTransport(environment, request.transportType(), request.connectionSettings(), request.mappingRules());
         ServiceNode source = catalog.requireService(projectId, request.sourceServiceId());
         ServiceNode target = catalog.requireService(projectId, request.targetServiceId());
         if (source.getId().equals(target.getId())) throw new IllegalArgumentException("Source and target service must differ");
-        ServiceApi sourceApi = resolveApi(request.sourceApiId(), source.getId(), "Source");
-        ServiceApi targetApi = requireApi(request.targetApiId(), target.getId(), "Target");
-        TopologyConnection connection = new TopologyConnection(project, environment, source, target,
+        ServiceApi sourceApi = request.sourceApiId() == null ? null : plannedApi(request.sourceApiId(), source.getId(), "Source", drafts);
+        ServiceApi targetApi = plannedApi(request.targetApiId(), target.getId(), "Target", drafts);
+        return new TopologyConnection(project, environment, source, target,
             sourceApi, targetApi, request.transportType(), request.connectionSettings(), request.mappingRules());
-        connections.save(connection);
-        return edge(connection);
+    }
+
+    private ServiceApi plannedApi(UUID id, UUID service, String side, java.util.Map<UUID,ServiceApi> drafts) {
+        var draft = drafts.get(id);
+        if (draft == null) return requireApi(id,service,side);
+        if (!draft.getService().getId().equals(service)) throw new IllegalArgumentException("Invalid draft API owner");
+        return draft;
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewMapping(UUID projectId, UUID id, JsonNode mapping) {
+        var c = requireConnection(projectId,id);
+        connectionValidator.validate(c.getEnvironment(),c.getTransportType(),c.getConnectionSettings(),mapping);
+        return new ApiModels.Edge(id,c.getSource().getId(),c.getTarget().getId(),apiId(c.getSourceApi()),
+            apiId(c.getTargetApi()),apiLabel(c.getSourceApi()),apiLabel(c.getTargetApi()),c.getTransportType(),
+            c.getConnectionSettings(),mapping);
     }
 
     @Transactional

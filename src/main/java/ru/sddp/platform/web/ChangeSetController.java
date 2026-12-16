@@ -3,9 +3,12 @@ package ru.sddp.platform.web;
 import java.util.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import org.springframework.transaction.annotation.Isolation;
+
 import ru.sddp.platform.api.TopologyRequests;
 import ru.sddp.platform.service.TopologyWriteService;
+import ru.sddp.platform.service.ServiceCatalogService;
+import ru.sddp.platform.service.EnvironmentService;
+import ru.sddp.platform.domain.ServiceApi;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -25,7 +28,13 @@ public class ChangeSetController {
 
     private final TopologyWriteService topology;
 
-    public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology) {
+    private final ServiceCatalogService catalog;
+    private final EnvironmentService environments;
+
+    public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
+                               ServiceCatalogService catalog, EnvironmentService environments) {
+        this.catalog = catalog;
+        this.environments = environments;
         this.topology = topology;
         this.db = db;
         this.json = json;
@@ -65,32 +74,89 @@ public class ChangeSetController {
 
     public record Difference(String collection,String id,JsonNode before,JsonNode current) {}
 
-    public record Rebind(@NotNull UUID connectionId,
-                         @Valid @NotNull TopologyRequests.RebindTargetVersionRequest rebind) {}
+    public record Version(@NotNull UUID serviceId, @NotNull UUID apiId,
+                          @NotNull @Valid TopologyRequests.CreateApiVersionRequest request) {}
+    public record Operation(@NotNull UUID connectionId,
+                            @Valid TopologyRequests.RebindTargetVersionRequest rebind,
+                            @Valid TopologyRequests.CreateConnectionRequest connection,
+                            @Valid TopologyRequests.UpdateConnectionMappingRequest mapping,
+                            @Valid Version version) {}
+
+    private ServiceApi plan(UUID projectId, Version v) {
+        return catalog.planVersion(projectId, v.serviceId(), v.apiId(), v.request());
+    }
+
+    private Map<UUID,ServiceApi> drafts(UUID projectId, UUID id) {
+        var result = new HashMap<UUID,ServiceApi>();
+        for (var row : db.queryForList("""
+                select object_id,payload::text as data from change_operations
+                where project_id=? and change_set_id=? and operation='ADD_API_VERSION'
+                """,projectId,id)) {
+            var v = json.readValue((String)row.get("data"),Version.class);
+            result.put((UUID)row.get("object_id"),plan(projectId,v));
+        }
+        return result;
+    }
+
+    private void lock(UUID projectId, UUID id) {
+        if (db.queryForList("select id from change_sets where project_id=? and id=? for update",
+                UUID.class, projectId,id).isEmpty()) throw new ResourceNotFoundException("Change set not found");
+    }
 
     @PostMapping("/change-sets/{id}/operations")
-    @Transactional(isolation=Isolation.REPEATABLE_READ)
+    @Transactional
     public Object propose(@PathVariable UUID projectId, @PathVariable UUID id,
-                          @Valid @RequestBody Rebind operation) {
-        var bases = db.queryForList("""
+                          @Valid @RequestBody Operation op) {
+        lock(projectId,id);
+        if (java.util.stream.Stream.of(op.rebind(),op.mapping(),op.connection(),op.version())
+                .filter(Objects::nonNull).count()!=1) throw new IllegalArgumentException("Expected one operation");
+        var base = db.queryForMap("""
             select b.model=sddp_architecture(c.project_id) as fresh,
-                   b.model->'connections'->cast(? as text)->>'environment' as env
+                   b.model->'connections'->cast(? as text)->>'environment' as env,
+                   exists(select 1 from jsonb_each(b.model) m where jsonb_exists(m.value,cast(? as text))) as occupied
             from change_sets c join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
             where c.project_id=? and c.id=?
-            """,operation.connectionId(),projectId,id);
-        if (bases.isEmpty()) throw new ResourceNotFoundException("Change set not found");
-        var base = bases.getFirst();
+            """,op.connectionId(),op.connectionId(),projectId,id);
         if (!Boolean.TRUE.equals(base.get("fresh")))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Architecture changed. Compare with the baseline first.");
-        if (base.get("env") == null) throw new ResourceNotFoundException("Connection not found in baseline");
-        var proposed = topology.previewRebind(projectId,operation.connectionId(),operation.rebind());
+        String env = (String)base.get("env");
+        String kind;
+        Object payload;
+        Object proposed;
+        UUID key = op.connectionId();
+        if (op.version()!=null || op.connection()!=null) {
+            if (Boolean.TRUE.equals(base.get("occupied")))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Draft ID already in use");
+            if (op.version()!=null) {
+                kind = "ADD_API_VERSION";
+                payload = op.version();
+                var api = plan(projectId,op.version());
+                proposed = new ru.sddp.platform.api.ApiModels.ServiceApiResponse(key,api.getService().getId(),
+                    api.getName(),api.getVersion(),api.getDescription(),api.getPattern().name(),
+                    api.getRequestSchema(),api.getResponseSchema(),null,api.getHttpOperation(),api.getEventOperation());
+            } else {
+                kind = "ADD_CONNECTION";
+                payload = op.connection();
+                env = environments.require(projectId,op.connection().environment()).getCode();
+                proposed = topology.previewConnection(projectId,key,op.connection(),drafts(projectId,id));
+            }
+        } else {
+            if (env == null) throw new ResourceNotFoundException("Connection not found in baseline");
+            if (op.mapping()!=null) {
+                kind = "UPDATE_MAPPING";
+                payload = op.mapping();
+                proposed = topology.previewMapping(projectId,key,op.mapping().mappingRules());
+            } else {
+                kind = "REBIND_TARGET";
+                payload = op.rebind();
+                proposed = topology.previewRebind(projectId,key,op.rebind());
+            }
+        }
         int added = db.update("""
-            insert into change_operations(project_id,change_set_id,connection_id,environment,operation,payload,proposed)
-            values (?,?,?,?,'REBIND_TARGET',cast(? as jsonb),cast(? as jsonb))
-            on conflict do nothing
-            """,projectId,id,operation.connectionId(),base.get("env"),
-            json.writeValueAsString(operation.rebind()),json.writeValueAsString(proposed));
-        if (added == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Connection already has a proposed change");
+            insert into change_operations(project_id,change_set_id,object_id,environment,operation,payload,proposed)
+            values (?,?,?,?,?,cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
+            """,projectId,id,key,env,kind,json.writeValueAsString(payload),json.writeValueAsString(proposed));
+        if (added == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Duplicate operation or API version");
         return proposed;
     }
 
@@ -98,8 +164,14 @@ public class ChangeSetController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void discard(@PathVariable UUID projectId,@PathVariable UUID id,@PathVariable UUID connectionId) {
+        lock(projectId,id);
+        if (Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from change_operations where project_id=? and change_set_id=?
+                and operation='ADD_CONNECTION' and cast(? as text) in (proposed->>'sourceApiId',proposed->>'targetApiId'))
+            """,Boolean.class,projectId,id,connectionId)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Remove dependent connections first");
         int count = db.update("""
-            delete from change_operations where project_id=? and change_set_id=? and connection_id=?
+            delete from change_operations where project_id=? and change_set_id=? and object_id=?
             """,projectId,id,connectionId);
         if (count != 1) throw new ResourceNotFoundException("Proposed operation not found");
     }
@@ -134,8 +206,9 @@ public class ChangeSetController {
             }
         }
         var proposals = db.queryForList("""
-            select proposed::text from change_operations where project_id=? and change_set_id=?
-            and environment=coalesce(?,environment) order by connection_id
+            select (proposed || jsonb_build_object('operation',operation,'environment',environment))::text
+            from change_operations where project_id=? and change_set_id=?
+            and (environment is null or environment=coalesce(?,environment)) order by object_id
             """,String.class,projectId,id,environment);
         return Map.of("stale",stale,"changes",changes,"proposals",proposals.stream().map(json::readTree).toList());
     }

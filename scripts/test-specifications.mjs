@@ -91,6 +91,29 @@ try {
   assert.equal((await fetch(other.slice(0,-'/specifications'.length)+discard,{method:'DELETE'})).status,404);
   assert.equal((await fetch(project+discard,{method:'DELETE'})).status,204);
   assert.equal((await diff('DEV')).proposals.length,0);
+  const add = body => post(resource+'/operations',body);
+  const local = randomUUID();
+  const draft = {connectionId:local,version:{serviceId:target.id,apiId:v2.id,request:{
+    version:'3',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
+  }}};
+  assert.equal((await add(draft)).id,local);
+  const conflict = async body => assert.equal((await fetch(project+resource+'/operations',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).status,409);
+  await conflict({...draft,connectionId:randomUUID()});
+  await conflict({...draft,connectionId:source.id});
+  const localEdge = randomUUID();
+  const newConnection = {connectionId:localEdge,connection:{environment:'DEV',sourceServiceId:source.id,
+    targetServiceId:target.id,targetApiId:local,transportType:'REST',
+    connectionSettings:{host:'billing',port:8080,target_endpoint:'/v3/payments'}}};
+  assert.equal((await add(newConnection)).targetApi,'pay v3');
+  await add({connectionId:edge.id,mapping:{mappingRules:{target_api:'pay v1',transformations:[]}}});
+  assert.deepEqual((await diff('DEV')).proposals.map(p=>p.operation).sort(),
+    ['ADD_API_VERSION','ADD_CONNECTION','UPDATE_MAPPING']);
+  assert.deepEqual((await diff('PROD')).proposals.map(p=>p.id),[local]);
+  const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
+  assert.equal(await remove(local),409);
+  assert.equal(await remove(localEdge),204);
+  assert.equal(await remove(local),204);
   assert.deepEqual(await post('/snapshot',{}),before);
   const stale = await fetch(project+'/change-sets/'+first.id+'/operations',{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(operation)});
