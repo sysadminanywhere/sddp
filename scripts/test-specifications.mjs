@@ -72,13 +72,14 @@ try {
   };
   const target = await service.json();
   const source = await post('/services',{name:'Orders',serviceType:'CORE'});
-  const createApi = version => post('/services/'+target.id+'/apis',{
-    name:'pay',version,pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
+  const createApi = (version,serviceId=target.id) => post('/services/'+serviceId+'/apis',{
+    name:'pay',version,pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{amount:{type:'integer'}}}
   });
   const v1 = await createApi('1');
   const v2 = await createApi('2');
+  const sourceApi = await createApi('1',source.id);
   const edge = await post('/connections',{environment:'DEV',sourceServiceId:source.id,
-    targetServiceId:target.id,targetApiId:v1.id,transportType:'REST',
+    targetServiceId:target.id,sourceApiId:sourceApi.id,targetApiId:v1.id,transportType:'REST',
     connectionSettings:{host:'billing',port:8080,target_endpoint:'/payments'}});
   const set = await capture();
   const before = await post('/snapshot',{});
@@ -95,7 +96,7 @@ try {
   const add = body => post(resource+'/operations',body);
   const local = randomUUID();
   const draft = {connectionId:local,version:{serviceId:target.id,apiId:v2.id,request:{
-    version:'3',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
+    version:'3',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{amount:{type:'string'}}}
   }}};
   assert.equal((await add(draft)).id,local);
   const conflict = async body => assert.equal((await fetch(project+resource+'/operations',{
@@ -119,7 +120,13 @@ try {
   assert.match(JSON.stringify(await projectIr('DEV')),/\/v3\/payments/);
   assert.doesNotMatch(JSON.stringify(await projectIr('PROD')),/\/v3\/payments/);
   const checks = async () => (await fetch(project+resource+'/checks?environment=DEV')).json();
-  assert.equal((await checks())[0].status,'PASSED');
+  const freshChecks = await checks();
+  assert.equal(freshChecks[0].status,'PASSED');
+  assert.ok(freshChecks.some(item=>item.code==='TYPE_DOMAIN' && item.source==='/request/properties/amount/type'));
+  const impact = await (await fetch(project+resource+'/impact')).json();
+  assert.ok(impact.some(item=>item.connection===edge.id && item.consumer==='Orders' && item.environment==='DEV'));
+  const mappings = await (await fetch(project+'/connections/'+edge.id+'/mapping-suggestions')).json();
+  assert.deepEqual(mappings.transformations,[{type:'DIRECT_COPY',from:'$.amount',to:'$.amount'}]);
   const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
   assert.equal(await remove(local),409);
   assert.equal(await remove(localEdge),204);

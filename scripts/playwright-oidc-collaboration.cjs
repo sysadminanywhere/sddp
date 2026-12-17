@@ -69,14 +69,31 @@ const {chromium} = require('playwright');
         field(two).fill(preEdit+' SECOND')
       ]);
       for (const page of pages) await page.waitForFunction(()=>document.querySelector('#fields textarea')?.value==='FIRST Competing edit SECOND');
+      await one.getByRole('list',{name:'Participants'}).getByText(/fixture-user/).waitFor();
+      await field(one).focus();
+      await field(one).evaluate(area=>{
+        area.setSelectionRange(0,5);
+        area.dispatchEvent(new Event('select',{bubbles:true}));
+      });
+      await two.getByRole('list',{name:'Participants'}).getByText(/Block 1 · 0–5/).waitFor();
+      await one.getByRole('textbox',{name:'Discussion text'}).fill('Review the opening word');
+      await one.getByRole('button',{name:'Add comment'}).click();
+      await two.getByText('comment · Review the opening word').waitFor();
+      await one.getByRole('textbox',{name:'Discussion text'}).fill('START');
+      await one.getByRole('button',{name:'Suggest edit'}).click();
+      await two.getByRole('button',{name:'Accept proposal'}).click();
+      await one.waitForFunction(()=>document.querySelector('#fields textarea')?.value==='START Competing edit SECOND');
       await two.reload();
       await join(two);
-      assert.equal(await field(two).inputValue(),'FIRST Competing edit SECOND');
+      assert.equal(await field(two).inputValue(),'START Competing edit SECOND');
+      await two.getByText('comment · Review the opening word').waitFor();
       const saved = one.waitForResponse(response=>response.request().method()==='PATCH');
       await one.getByRole('button',{name:'Save live revision'}).click();
       assert.equal((await saved).status(),200);
       await one.getByRole('button',{name:'Join live draft'}).waitFor();
-      assert.equal((await (await one.request.get(rfc)).json()).document.blocks[0].markdown,'FIRST Competing edit SECOND');
+      const savedDocument=(await (await one.request.get(rfc)).json()).document;
+      assert.equal(savedDocument.blocks[0].markdown,'START Competing edit SECOND');
+      assert.equal(savedDocument.discussions.length,2);
       await two.reload();
       await Promise.all(pages.map(join));
     }
@@ -88,7 +105,7 @@ const {chromium} = require('playwright');
       assert.equal((await page.request.get(projectPath+'/specifications/'+spec.id)).status(),401);
     }
     assert.equal(await field(one).inputValue(),process.env.SDDP_COLLABORATION_ENABLED==='true'
-      ? 'FIRST Competing edit SECOND' : 'Unsaved competing edit');
+      ? 'START Competing edit SECOND' : 'Unsaved competing edit');
     console.log('OIDC authorization code, cross-browser revisions and session revocation passed');
   } finally {
     if (projectPath) {

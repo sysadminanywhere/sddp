@@ -20,7 +20,12 @@ import tools.jackson.databind.ObjectMapper;
 public class SpecificationController {
     public record Create(@NotBlank @Size(max=240) String title, Boolean russian, String template) {}
     public record Block(@NotNull UUID id, @NotNull @Size(max=200000) String markdown) {}
-    public record Document(@Min(1) @Max(1) int format, @NotEmpty @Size(max=500) List<@NotNull @Valid Block> blocks) {}
+    public record Discussion(@NotNull UUID id,@NotNull UUID block,@Min(0) int start,@Min(0) int end,
+                             @NotNull @Size(max=8000) String quote,@NotBlank @Size(max=8000) String text,
+                             @Pattern(regexp="comment|pending|accepted|rejected") @NotNull String state) {}
+    public record Document(@Min(1) @Max(1) int format, @NotEmpty @Size(max=500) List<@NotNull @Valid Block> blocks,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @Size(max=500) List<@NotNull @Valid Discussion> discussions) {}
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -64,7 +69,7 @@ public class SpecificationController {
         var blocks = headings.stream().map(h -> new Block(UUID.randomUUID(), "## " + h + "\n\n")).toList();
         db.update("insert into specifications(id,project_id,title,template_version) values (?,?,?,?)",
             id,projectId,input.title().strip(),template + "@1");
-        append(projectId,id,1,new Document(1,blocks),user);
+        append(projectId,id,1,new Document(1,blocks,List.of()),user);
         return read(projectId,id,1L);
     }
 

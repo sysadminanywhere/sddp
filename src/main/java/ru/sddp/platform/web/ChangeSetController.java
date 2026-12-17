@@ -392,6 +392,36 @@ public class ChangeSetController {
 
     public record Finding(String code,String severity,String status,String source,String recommendation) {}
 
+    @GetMapping("/connections/{connectionId}/mapping-suggestions")
+    public Map<String,Object> suggestMapping(@PathVariable UUID projectId,@PathVariable UUID connectionId) {
+        var rows=db.queryForList("""
+            select a.request_schema::text as source,b.request_schema::text as target,b.name,b.version
+            from topology_connections c join service_apis a on a.id=c.source_api_id
+            join service_apis b on b.id=c.target_api_id where c.project_id=? and c.id=?
+            """,projectId,connectionId);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Connection with source and target APIs not found");
+        var row=rows.getFirst();
+        return Map.of("target_api",row.get("name")+" v"+row.get("version"),"transformations",
+            ru.sddp.platform.service.SmartMapping.match(json.readTree((String)row.get("source")),
+                json.readTree((String)row.get("target"))));
+    }
+
+    @GetMapping("/change-sets/{id}/impact")
+    public List<Map<String,Object>> impact(@PathVariable UUID projectId,@PathVariable UUID id) {
+        if (db.queryForList("select id from change_sets where project_id=? and id=?",UUID.class,projectId,id).isEmpty())
+            throw new ResourceNotFoundException("Change set not found");
+        return db.queryForList("""
+            select o.object_id proposal,c.id connection,c.environment,s.name consumer,
+                   case when jsonb_typeof(c.mapping_rules->'transformations')='array'
+                     then jsonb_array_length(c.mapping_rules->'transformations') else 0 end mapping_rules
+            from change_operations o join topology_connections c on c.project_id=o.project_id and
+              ((o.operation='ADD_API_VERSION' and c.target_api_id=cast(o.payload->>'apiId' as uuid))
+                or (o.operation in ('REBIND_TARGET','UPDATE_MAPPING') and c.id=o.object_id))
+            join services s on s.id=c.source_service_id
+            where o.project_id=? and o.change_set_id=? order by c.environment,s.name,c.id
+            """,projectId,id);
+    }
+
     @GetMapping("/change-sets/{id}/checks")
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public List<Finding> checks(@PathVariable UUID projectId,@PathVariable UUID id,@RequestParam String environment) {
@@ -401,7 +431,25 @@ public class ChangeSetController {
             new Finding("PROJECTED_IR","INFO","NOT_CHECKED","ir","Run the checks again after rebasing."));
         try {
             previewIr(projectId,id,environment);
-            return List.of(new Finding("PROJECTED_IR","INFO","PASSED","ir",""));
+            var findings=new ArrayList<Finding>();
+            findings.add(new Finding("PROJECTED_IR","INFO","PASSED","ir",""));
+            for (var row : db.queryForList("""
+                select o.payload::text as payload,o.proposed::text as next,to_jsonb(a)::text as previous
+                from change_operations o join service_apis a on a.id=cast(o.payload->>'apiId' as uuid)
+                join services s on s.id=a.service_id and s.project_id=o.project_id
+                where o.project_id=? and o.change_set_id=? and o.operation='ADD_API_VERSION'
+                order by o.object_id
+                """,projectId,id)) {
+                var previous=json.readTree((String)row.get("previous"));
+                var next=json.readTree((String)row.get("next"));
+                for (var issue : ru.sddp.platform.service.ContractEvolution.compare(previous.path("request_schema"),
+                        next.path("requestSchema"),previous.path("response_schema"),next.path("responseSchema"))) {
+                    boolean review="SCHEMA_REVIEW".equals(issue.code());
+                    findings.add(new Finding(issue.code(),review ? "INFO" : "WARNING",
+                        review ? "NOT_CHECKED" : "VIOLATION",issue.path(),"Review compatibility before rebinding consumers."));
+                }
+            }
+            return findings;
         } catch (IllegalArgumentException ex) {
             return List.of(new Finding("PROJECTED_IR","ERROR","VIOLATION","ir",ex.getMessage()));
         }

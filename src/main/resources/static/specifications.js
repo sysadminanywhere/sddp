@@ -249,6 +249,15 @@
     const url = new URL(endpoint()+'/collaboration/'+spec.version,location.href);
     url.protocol = location.protocol==='https:' ? 'wss:' : 'ws:';
     const areas = new Map();
+    const peers = new Map();
+    let selection;
+    const presence=document.createElement('ul');
+    presence.setAttribute('aria-label',tr('Participants','Участники'));
+    const discussions=document.createElement('div');
+    const controls=document.createElement('div');
+    const note=document.createElement('textarea');
+    note.setAttribute('aria-label',tr('Discussion text','Текст обсуждения'));
+    note.maxLength=8000;
     const checkpoint = $('collaboration-save');
     editors.forEach(editor=>editor.destroy());
     editors = [];
@@ -264,10 +273,83 @@
         liveEditor.replace(block.id,area.value);
         checkpoint.disabled = true;
       };
+      const publishSelection = () => {
+        selection={block:block.id,start:area.selectionStart,end:area.selectionEnd};
+        liveEditor?.cursor(block.id,selection.start,selection.end);
+      };
+      area.onselect=publishSelection;
+      area.onkeyup=publishSelection;
+      area.onfocus=publishSelection;
       areas.set(block.id,area);
       wrapper.append(area);
       return wrapper;
     }));
+    $('fields').prepend(presence);
+    $('fields').append(controls,discussions);
+    controls.append(note);
+    for (const [state,en,ru] of [['comment','Add comment','Добавить комментарий'],['pending','Suggest edit','Предложить правку']]) {
+      const button=document.createElement('button');
+      button.textContent=tr(en,ru);
+      button.onclick=()=>{
+        if (!selection || !note.value.trim() || (state==='pending' && selection.start===selection.end)) {
+          feedback(tr('Select text and enter a comment or suggested replacement.',
+            'Выделите фрагмент и введите комментарий или предлагаемый текст.'));
+          return;
+        }
+        if (liveEditor.addDiscussion(selection.block,selection.start,selection.end,note.value,state)) {
+          note.value='';
+          checkpoint.disabled=true;
+        }
+      };
+      controls.append(button);
+    }
+    const showPresence = () => {
+      presence.replaceChildren(...[...peers.entries()].map(([id,peer])=>{
+        const row=document.createElement('li');
+        const range=liveEditor.cursorRange(peer.cursor?.range);
+        const block=spec.document.blocks.findIndex(b=>b.id===peer.cursor?.block);
+        const hue=[...id].reduce((total,character)=>total+character.charCodeAt(0),0)%360;
+        row.style.borderInlineStart='4px solid hsl('+hue+' 70% 55%)';
+        row.style.paddingInlineStart='.5rem';
+        row.textContent=peer.name+' · '+(range && block>=0
+          ? tr('Block ','Блок ')+(block+1)+' · '+range.join('–') : tr('Online','В сети'));
+        return row;
+      }));
+    };
+    const showDiscussions = () => {
+      discussions.replaceChildren(...liveEditor.discussions().map(item=>{
+        const box=document.createElement('section');
+        box.className='card';
+        const paragraph=document.createElement('p');
+        paragraph.textContent=item.state+' · '+item.text;
+        box.append(paragraph);
+        const select=document.createElement('button');
+        select.textContent=item.attached ? tr('Select anchor','Перейти к фрагменту') : tr('Anchor changed','Фрагмент изменён');
+        select.disabled=!item.attached;
+        select.onclick=()=>{
+          const area=areas.get(item.block);
+          if (area) { area.focus(); area.setSelectionRange(item.start,item.end); }
+        };
+        box.append(select);
+        if (item.state==='pending') {
+          const replacement=document.createElement('input');
+          replacement.value=item.text;
+          replacement.setAttribute('aria-label',tr('Edit replacement','Изменить замену'));
+          box.append(replacement);
+          for (const [action,en,ru] of [['accepted','Accept proposal','Принять'],['rejected','Reject proposal','Отклонить']]) {
+            const button=document.createElement('button');
+            button.textContent=tr(en,ru);
+            button.onclick=()=>{
+              if (!liveEditor.resolveDiscussion(item.id,action,replacement.value))
+                feedback(tr('The proposed fragment changed.','Предложенный фрагмент изменился.'));
+              checkpoint.disabled=liveEditor.checkpoint()===null;
+            };
+            box.append(button);
+          }
+        }
+        return box;
+      }));
+    };
     $('collaboration-start').disabled = true;
     $('mode').disabled = true;
     $('versions').disabled = true;
@@ -295,14 +377,20 @@
         block.markdown=value;
       }
       checkpoint.disabled = liveEditor.checkpoint()===null;
+      showPresence();
+      showDiscussions();
     };
-    liveEditor = SpecEditor.collaborate(spec.document.blocks,url,{
+    liveEditor = SpecEditor.collaborate(spec.document.blocks,spec.document.discussions ?? [],url,{
       ready() {
         refresh();
         areas.forEach(area=>area.readOnly=false);
         feedback(tr('Live draft connected','Общий черновик подключён'));
       },
       changed:refresh,
+      presence(message) {
+        if (message.present) peers.set(message.peer,message); else peers.delete(message.peer);
+        showPresence();
+      },
       closed(code) {
         areas.forEach(area=>area.readOnly=true);
         checkpoint.disabled=true;
@@ -318,7 +406,7 @@
       try {
         const response = await window.SDDP.sessionFetch(endpoint(),{method:'PATCH',
           headers:{'Content-Type':'application/json','If-Match':etag,'X-RFC-Sequence':String(sequence)},
-          body:JSON.stringify(spec.document)});
+          body:JSON.stringify({...spec.document,discussions:liveEditor.discussions().map(({attached,...item})=>item)})});
         if ([401,403].includes(response.status)) { stopEditing(); return; }
         if (!response.ok) throw Error(failed+' HTTP '+response.status);
         const id=spec.id;
@@ -477,6 +565,20 @@
       };
       mappingForm.elements.edge.onchange = fill;
       fill();
+      const suggestions=document.createElement('button');
+      suggestions.type='button';
+      suggestions.textContent=tr('Suggest direct mappings','Предложить прямые соответствия');
+      suggestions.onclick=async ()=>{
+        const selected=mappingForm.elements.edge.value;
+        try {
+          const response=await request(projectBase()+'/connections/'+selected+'/mapping-suggestions');
+          const plan=await response.json();
+          if (mappingForm.elements.edge.value!==selected) return;
+          if (!plan.transformations.length) return feedback(tr('No exact scalar matches.','Точных совпадений скалярных полей нет.'));
+          mappingForm.elements.mapping.value=JSON.stringify(plan,null,2);
+        } catch (e) { feedback(e.message); }
+      };
+      mappingForm.append(suggestions);
     }
   }
   $('compare').onclick = async () => {
@@ -589,6 +691,36 @@
           finally { validate.disabled = false; }
         };
         container.append(validate);
+        const checks=document.createElement('button');
+        checks.textContent=tr('Run global checks','Запустить общие проверки');
+        checks.onclick=async ()=>{
+          checks.disabled=true;
+          try {
+            const query='?environment='+encodeURIComponent(env);
+            const [findings,impact]=await Promise.all([
+              request(route+'/checks'+query).then(response=>response.json()),
+              request(route+'/impact').then(response=>response.json())
+            ]);
+            if (!container.contains(checks)) return;
+            const report=document.createElement('ul');
+            report.dataset.checkReport='';
+            for (const finding of findings) {
+              const row=document.createElement('li');
+              row.textContent=[finding.status,finding.code,finding.source,finding.recommendation].filter(Boolean).join(' · ');
+              report.append(row);
+            }
+            for (const item of impact) {
+              const row=document.createElement('li');
+              row.textContent=tr('Consumer','Потребитель')+' · '+item.consumer+' · '+item.environment+
+                ' · '+tr('mapping rules','правила маппинга')+': '+item.mapping_rules;
+              report.append(row);
+            }
+            container.querySelector('[data-check-report]')?.remove();
+            checks.after(report);
+          } catch (e) { feedback(e.message); }
+          finally { checks.disabled=false; }
+        };
+        container.append(checks);
         if (!compared) {
         architectureBlockForm(container,id,graph,apis);
         draftForms(container,route,graph,apis,result.proposals,env);

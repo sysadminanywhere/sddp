@@ -106,7 +106,8 @@ public class RfcCollaborationConfiguration implements WebSocketConfigurer {
                 """,(row,index)->new Update(row.getLong(1),row.getString(2)),room.project(),room.specification(),room.version()))
                 send(socket,update);
             peers.put(socket.getId(),peer);
-            send(socket,Map.of("ready",true));
+            send(socket,Map.of("ready",true,"peer",socket.getId()));
+            publishPresence(peer,null);
         }
 
         @Override protected synchronized void handleTextMessage(WebSocketSession socket,TextMessage message) throws Exception {
@@ -120,6 +121,12 @@ public class RfcCollaborationConfiguration implements WebSocketConfigurer {
             if ("ping".equals(payload)) {
                 if (current(room,false)!=room.version()) socket.close(new CloseStatus(4001,"Checkpoint saved"));
                 else send(socket,Map.of("pong",true));
+                return;
+            }
+            if (payload.startsWith("presence:")) {
+                if (payload.length()>2048 || current(room,false)!=room.version()) return;
+                var cursor=json.readTree(payload.substring("presence:".length()));
+                if (cursor.isObject() || cursor.isNull()) publishPresence(peer,cursor);
                 return;
             }
             try { Base64.getDecoder().decode(payload); }
@@ -150,8 +157,23 @@ public class RfcCollaborationConfiguration implements WebSocketConfigurer {
             socket.sendMessage(new TextMessage(json.writeValueAsString(payload)));
         }
 
-        @Override public void afterConnectionClosed(WebSocketSession socket,CloseStatus status) {
-            peers.remove(socket.getId());
+        private void publishPresence(Peer source,Object cursor) {
+            var message=new LinkedHashMap<String,Object>();
+            message.put("peer",source.socket().getId());
+            message.put("name",source.socket().getPrincipal()==null ? "Local" : source.socket().getPrincipal().getName());
+            message.put("cursor",cursor);
+            message.put("present",source.socket().isOpen());
+            for (var peer : peers.values()) {
+                if (peer==source || !peer.room().equals(source.room()) || !peer.socket().isOpen()) continue;
+                try {
+                    if (permitted(peer)) send(peer.socket(),message);
+                } catch (java.io.IOException disconnected) { peers.remove(peer.socket().getId()); }
+            }
+        }
+
+        @Override public synchronized void afterConnectionClosed(WebSocketSession socket,CloseStatus status) {
+            var peer=peers.remove(socket.getId());
+            if (peer!=null) publishPresence(peer,null);
         }
     }
 }
