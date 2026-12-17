@@ -129,7 +129,7 @@ public class RfcReviewController {
         provenance.put("review",id.toString()).put("revision",revision)
             .put("candidate",(String)review.get("candidate_hash")).put("environment",(String)review.get("environment"));
         provenance.set("application",json.valueToTree(review.get("application_result")));
-        String path="docs/rfc/"+specification;
+        String path="docs/rfc/"+specification+"/revision-"+revision+"/"+id;
         return new DeliveryPreview(id,revision,(String)review.get("candidate_hash"),List.of(
             new DeliveryFile(path+".md",markdown.toString()),
             new DeliveryFile(path+".architecture.json",provenance.toPrettyString())));

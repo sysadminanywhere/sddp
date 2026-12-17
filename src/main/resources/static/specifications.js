@@ -172,11 +172,134 @@
           } catch(e) { feedback(e.message); }
         };
         details.append(preview);
+        const panel=document.createElement('section');
+        details.append(panel);
+        renderDelivery(route+'/'+id+'/delivery',panel).catch(e=>feedback(e.message));
       }
     };
     field.onchange=()=>render().catch(e=>feedback(e.message));
     panel.append(submit,field,details);
     await render();
+  }
+
+  async function renderDelivery(route,panel) {
+    const data=await (await request(route)).json();
+    if (!panel.isConnected || accessLost) return;
+    panel.replaceChildren();
+    if (!data.available && !data.plan) return;
+    const heading=document.createElement('h3');
+    heading.textContent=tr('Delivery plan','План поставки');
+    panel.append(heading);
+    const post=path=>body=>request(route+path,{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const run=async (button,call)=>{
+      button.disabled=true;
+      try { await call(); await renderDelivery(route,panel); }
+      catch(e) { feedback(e.message); button.disabled=false; }
+    };
+    if (!data.plan?.confirmed_at && data.available) {
+      const tasks=document.createElement('textarea');
+      tasks.setAttribute('aria-label',tr('Task titles, one per line','Названия задач, по одному на строку'));
+      tasks.placeholder='REQ-001 | '+tr('Implement change','Реализовать изменение');
+      const prepare=document.createElement('button');
+      const publishGitLab=document.createElement('input');
+      publishGitLab.type='checkbox';
+      publishGitLab.checked=data.plan?.payload.publishGitLab ?? true;
+      const gitLabLabel=document.createElement('label');
+      gitLabLabel.append(publishGitLab,' '+tr('Create GitLab merge request','Создать Merge Request в GitLab'));
+      prepare.textContent=tr('Prepare delivery plan','Подготовить план поставки');
+      prepare.onclick=()=>run(prepare,()=>{
+        const items=tasks.value.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
+          const parts=line.split('|');
+          return parts.length>1 ? {requirement:parts.shift().trim(),summary:parts.join('|').trim()} : {summary:line};
+        });
+        if (!publishGitLab.checked && !items.length) throw Error(tr('Select a delivery action','Выберите действие поставки'));
+        return post('/plans')({publishGitLab:publishGitLab.checked,tasks:items});
+      });
+      panel.append(gitLabLabel,tasks,prepare);
+    }
+    if (!data.plan) return;
+    const plan=data.plan;
+    const destination=plan.payload.destination;
+    const description=document.createElement('p');
+    const destinations=[];
+    if (plan.payload.publishGitLab !== false)
+      destinations.push(destination.gitlab+' · '+destination.repository+' · '+destination.branch+' @ '+destination.baseSha);
+    if (plan.payload.tasks.length) destinations.push(destination.youtrack+' · '+destination.issueProject);
+    description.textContent=destinations.join(' · ');
+    panel.append(description);
+    for (const file of plan.payload.files) {
+      const details=document.createElement('details');
+      const summary=document.createElement('summary');
+      summary.textContent=file.path;
+      const diff=document.createElement('pre');
+      const lines=file.content.replace(/\n$/,'').split('\n');
+      diff.textContent=['--- /dev/null','+++ b/'+file.path,'@@ -0,0 +1,'+lines.length+' @@',
+        ...lines.map(line=>'+'+line)].join('\n');
+      details.append(summary,diff);
+      panel.append(details);
+    }
+    const tasks=document.createElement('ul');
+    for (const task of plan.payload.tasks) {
+      const item=document.createElement('li');
+      item.textContent=(task.requirement ? task.requirement+' · ' : '')+task.summary;
+      tasks.append(item);
+    }
+    panel.append(tasks);
+    if (!plan.confirmed_at && data.available) {
+      const confirm=document.createElement('button');
+      confirm.textContent=tr('Confirm this delivery plan','Подтвердить этот план поставки');
+      confirm.onclick=()=>run(confirm,()=>post('/plans/'+plan.id+'/confirm')({digest:plan.digest}));
+      panel.append(confirm);
+    }
+    for (const action of data.actions ?? []) {
+      const row=document.createElement('div');
+      row.className='button-row';
+      row.append(action.kind+' · '+(action.payload.summary || action.payload.title)+' · '+action.status);
+      if (action.external_url?.startsWith('https://')) {
+        const link=document.createElement('a');
+        link.href=action.external_url;
+        link.textContent=tr('Open result','Открыть результат');
+        row.append(link);
+      }
+      if (action.diagnostic) row.append(action.diagnostic);
+      if (data.available && action.status!=='SUCCEEDED') {
+        const button=document.createElement('button');
+        button.textContent=['UNKNOWN','RUNNING'].includes(action.status)
+          ? tr('Reconcile','Сверить результат') : tr('Run delivery action','Выполнить действие');
+        button.onclick=()=>run(button,()=>post('/plans/'+plan.id+'/actions/'+action.action_no+'/run')({}));
+        row.append(button);
+      }
+      panel.append(row);
+    }
+    if (plan.confirmed_at) {
+      const trace=await (await request(route+'/trace')).json();
+      if (!panel.isConnected || accessLost) return;
+      const list=document.createElement('ul');
+      const details=document.createElement('details');
+      const title=document.createElement('summary');
+      title.textContent=tr('Requirement traceability','Трассировка требований');
+      details.append(title,list);
+      const mr=trace.find(entry=>entry.kind==='GITLAB' && entry.external_url?.startsWith('https://'));
+      for (const entry of trace.filter(entry=>entry.requirement)) {
+        const row=document.createElement('li');
+        row.append(entry.requirement+' → '+entry.summary+' · '+entry.status);
+        if (entry.external_url?.startsWith('https://')) {
+          const link=document.createElement('a');
+          link.href=entry.external_url;
+          link.textContent=tr('Open task','Открыть задачу');
+          row.append(' ',link);
+        }
+        if (mr) {
+          const link=document.createElement('a');
+          link.href=mr.external_url;
+          link.textContent=tr('MR for this plan','MR этого плана');
+          row.append(' · ',link);
+        }
+        list.append(row);
+      }
+      if (list.childElementCount) panel.append(details);
+    }
   }
 
   async function request(url, options) {

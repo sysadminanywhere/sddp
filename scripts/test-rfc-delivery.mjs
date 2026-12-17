@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const project = process.env.SDDP_TEST_DELIVERY_PROJECT;
+assert.match(project, /^[0-9a-f-]{36}$/);
+const base = '/api/v1/projects/'+project;
+const origin = 'http://127.0.0.1:18760';
+async function token(subject, approval) {
+  const params = new URLSearchParams({subject});
+  if (approval) {
+    params.set('project',project);
+    params.set('approval',approval);
+  }
+  return (await (await fetch('http://127.0.0.1:18745/fixture-token?'+params)).json()).token;
+}
+const admin = await token('delivery-owner');
+async function api(path, body, access=admin, expected=200) {
+  const response = await fetch(origin+base+path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {Authorization:'Bearer '+access,'Content-Type':'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const result = await response.text();
+  assert.ok(expected === 200 ? response.ok : response.status === expected, path+' '+response.status+' '+result);
+  return result ? JSON.parse(result) : null;
+}
+async function submit() {
+  const spec = await api('/specifications',{title:'Billing delivery test'});
+  const source = await api('/services',{name:'Orders '+randomUUID(),serviceType:'CORE'});
+  const target = await api('/services',{name:'Billing '+randomUUID(),serviceType:'CORE'});
+  const contract = await api('/services/'+target.id+'/apis',{
+    name:'pay',version:'1',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
+  });
+  const set = await api('/specifications/'+spec.id+'/change-sets?version=1',{});
+  await api('/change-sets/'+set.id+'/operations',{connectionId:randomUUID(),connection:{
+    environment:'DEV',sourceServiceId:source.id,targetServiceId:target.id,targetApiId:contract.id,
+    transportType:'REST',connectionSettings:{host:'billing',port:8080,target_endpoint:'/pay'}
+  }});
+  const review = await api('/rfc-reviews',{specification:spec.id,revision:1,changeSet:set.id,environment:'DEV'});
+  const route = '/rfc-reviews/'+review.id;
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']]) {
+    const reviewer = await token('delivery-'+role,permission);
+    await api(route+'/decisions',{role,accepted:true,reason:'Delivery fixture'},reviewer);
+  }
+  await api(route+'/apply',{});
+  const delivery = route+'/delivery';
+  const tasks = ['Contract','Payment','Notification','Integration tests'].map((summary,index)=>({summary,requirement:'REQ-00'+(index+1)}));
+  await api(delivery+'/plans',{tasks},await token('delivery-reader','read'),403);
+  const draft = await api(delivery+'/plans',{tasks});
+  const plan = delivery+'/plans/'+draft.plan.id;
+  assert.match(draft.plan.payload.destination.baseSha,/^a{40}$/);
+  assert.equal(draft.actions.length,0);
+  await api(plan+'/actions/0/run',{},admin,409);
+  await api(plan+'/confirm',{digest:'0'.repeat(64)},admin,409);
+  const confirm = () => api(plan+'/confirm',{digest:draft.plan.digest});
+  assert.equal((await confirm()).actions.length,5);
+  assert.equal((await confirm()).actions.length,5);
+  const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
+  assert.equal((await run(0)).status,'UNKNOWN');
+  for (const index of [1,2]) assert.equal((await run(index)).status,'SUCCEEDED');
+  assert.equal((await run(3)).status,'FAILED');
+  return { delivery, plan, candidate:draft.plan.payload.candidate };
+}
+
+const checkpoint = process.env.SDDP_TEST_DELIVERY_CHECKPOINT;
+if (process.argv[2] === 'prepare') {
+  writeFileSync(checkpoint, JSON.stringify(await submit()));
+  console.log('Restart the application before resuming the delivery test');
+  process.exit(0);
+}
+const {delivery, plan, candidate} = process.argv[2] === 'resume'
+  ? JSON.parse(readFileSync(checkpoint,'utf8')) : await submit();
+const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
+assert.equal((await run(0)).status,'SUCCEEDED');
+assert.equal((await run(3)).status,'SUCCEEDED');
+assert.equal((await run(4)).status,'SUCCEEDED');
+for (const index of [0,1,2,3,4]) assert.equal((await run(index)).status,'SUCCEEDED');
+const trace = await api(delivery+'/trace');
+assert.equal(new Set(trace.map(row=>row.external_url)).size,5);
+assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,1);
+assert.ok(trace.every(row=>row.candidate_hash===candidate));
+console.log('Delivery confirmation, lost MR response, tracker retry, and revision trace passed');

@@ -1,0 +1,241 @@
+package ru.sddp.platform.web;
+
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import ru.sddp.platform.config.ProjectAccessPolicy;
+import ru.sddp.platform.service.RfcDeliveryAdapters;
+import tools.jackson.databind.*;
+
+@RestController
+@RequestMapping("/api/v1/projects/{projectId}/rfc-reviews/{review}/delivery")
+@ConditionalOnProperty(name={"sddp.specifications.enabled","sddp.security.oidc.enabled"},havingValue="true")
+public class RfcDeliveryController {
+    public record Task(@NotBlank @Size(max=150) String summary,@Size(max=80) String requirement) {}
+    public record Draft(Boolean publishGitLab,@NotNull @Size(max=12) List<@NotNull @Valid Task> tasks) {}
+    public record Confirmation(@Pattern(regexp="[a-f0-9]{64}") @NotNull String digest) {}
+    private record Claim(String kind,String marker,JsonNode payload,boolean reconcileOnly,int attempt) {}
+
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final RfcReviewController reviews;
+    private final RfcDeliveryAdapters adapters;
+    private final TransactionTemplate tx;
+    private final ProjectAccessPolicy permissions;
+
+    public RfcDeliveryController(JdbcTemplate db,ObjectMapper json,RfcReviewController reviews,
+        RfcDeliveryAdapters adapters,TransactionTemplate tx,ProjectAccessPolicy permissions) {
+        this.db=db;
+        this.json=json;
+        this.reviews=reviews;
+        this.adapters=adapters;
+        this.tx=tx;
+        this.permissions=permissions;
+    }
+
+    @GetMapping
+    public Map<String,Object> state(@PathVariable UUID projectId,@PathVariable UUID review,Authentication auth) {
+        reviews.review(projectId,review);
+        var rows=db.queryForList("""
+            select id,digest,payload::text as payload,confirmed_at,confirmed_by from rfc_delivery_plans
+            where project_id=? and review_id=? order by (confirmed_at is not null) desc,created_at desc limit 1
+            """,projectId,review);
+        var result=new LinkedHashMap<String,Object>();
+        result.put("available",adapters.available(projectId) && permissions.hasPermission(auth,projectId.toString(),"publish"));
+        if (!rows.isEmpty()) {
+            var row=rows.getFirst();
+            row.put("payload",json.readTree((String)row.get("payload")));
+            result.put("plan",row);
+            result.put("actions",db.queryForList("""
+                select action_no,kind,payload::text as payload,status,attempts,external_url,diagnostic
+                from rfc_delivery_actions where plan_id=? order by action_no
+                """,row.get("id")).stream().map(action->{
+                    action.put("payload",json.readTree((String)action.get("payload")));
+                    return action;
+                }).toList());
+        }
+        return result;
+    }
+
+    @GetMapping("/trace")
+    public List<Map<String,Object>> trace(@PathVariable UUID projectId,@PathVariable UUID review) {
+        reviews.review(projectId,review);
+        return db.queryForList("""
+            select r.revision,r.candidate_hash,a.kind,a.status,a.external_url,
+                nullif(a.payload->>'requirement','') as requirement,a.payload->>'summary' as summary
+            from rfc_reviews r join rfc_delivery_plans p on p.review_id=r.id and p.project_id=r.project_id
+            join rfc_delivery_actions a on a.plan_id=p.id
+            where r.project_id=? and r.id=? and p.confirmed_at is not null
+            order by a.action_no
+            """,projectId,review);
+    }
+
+    @PostMapping("/plans")
+    public Map<String,Object> draft(@PathVariable UUID projectId,@PathVariable UUID review,
+                                     @Valid @RequestBody Draft input,Authentication auth) {
+        requirePublish(projectId,auth);
+        var files=reviews.deliveryPreview(projectId,review);
+        boolean publishGitLab=!Boolean.FALSE.equals(input.publishGitLab());
+        if (!publishGitLab && input.tasks().isEmpty())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Select at least one delivery action");
+        RfcDeliveryAdapters.Destination destination;
+        try {
+            destination=adapters.destination(publishGitLab);
+        } catch (RfcDeliveryAdapters.RemoteFailure ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,ex.getMessage());
+        }
+        var distinct=input.tasks().stream().map(task->task.summary().strip().toLowerCase(Locale.ROOT)).distinct().count();
+        if (distinct!=input.tasks().size()) throw new IllegalArgumentException("Task titles must be distinct");
+        var payload=json.createObjectNode().put("candidate",files.candidate()).put("revision",files.revision())
+            .put("publishGitLab",publishGitLab);
+        payload.set("destination",json.valueToTree(destination));
+        payload.set("files",json.valueToTree(publishGitLab ? files.files() : List.of()));
+        payload.set("tasks",json.valueToTree(input.tasks()));
+        String text=json.writeValueAsString(payload);
+        String digest=hash(text);
+        db.update("""
+            insert into rfc_delivery_plans(id,project_id,review_id,digest,payload) values (?,?,?,?,cast(? as jsonb))
+            on conflict do nothing
+            """,UUID.randomUUID(),projectId,review,digest,text);
+        return state(projectId,review,auth);
+    }
+
+    @PostMapping("/plans/{plan}/confirm")
+    public Map<String,Object> confirm(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
+            @Valid @RequestBody Confirmation input,Authentication auth) {
+        String actor=requirePublish(projectId,auth);
+        tx.executeWithoutResult(status->{
+            db.queryForList("select id from rfc_reviews where id=? and project_id=? for update",UUID.class,review,projectId);
+            var row=plan(projectId,review,plan,true);
+            if (!input.digest().equals(row.get("digest"))) throw conflict("Delivery confirmation hash does not match");
+            if (row.get("confirmed_at")!=null) return;
+            if (Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from rfc_delivery_plans where review_id=? and confirmed_at is not null)
+                """,Boolean.class,review))) throw conflict("A plan for this review is already confirmed");
+            var preview=reviews.deliveryPreview(projectId,review);
+            var payload=json.readTree((String)row.get("payload"));
+            if (!preview.candidate().equals(payload.path("candidate").asText()) || !matchesDestination(payload))
+                throw conflict("Delivery candidate or destination changed");
+            db.update("update rfc_delivery_plans set confirmed_at=clock_timestamp(),confirmed_by=? where id=?",actor,plan);
+            if (payload.path("publishGitLab").asBoolean(true))
+                enqueue(plan,review,0,"GITLAB",json.createObjectNode().put("title","RFC "+review));
+            int number=1;
+            for (var item : payload.path("tasks")) {
+                var task=json.createObjectNode().put("summary",item.path("summary").asText());
+                String requirement=item.path("requirement").asText("");
+                task.put("requirement",requirement);
+                task.put("description","RFC revision "+preview.revision()+" · review "+review
+                    +(requirement.isBlank() ? "" : "\nRequirement: "+requirement));
+                enqueue(plan,review,number++,"YOUTRACK",task);
+            }
+        });
+        return state(projectId,review,auth);
+    }
+
+    @PostMapping("/plans/{plan}/actions/{number}/run")
+    public Map<String,Object> run(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
+                                      @PathVariable int number,Authentication auth) {
+        requirePublish(projectId,auth);
+        var stored=plan(projectId,review,plan,false);
+        var payload=json.readTree((String)stored.get("payload"));
+        if (stored.get("confirmed_at")==null || !matchesDestination(payload)) throw conflict("Confirm the exact delivery destination first");
+        Claim claim=tx.execute(status->claim(plan,number));
+        if (claim!=null) {
+            try {
+                var result="GITLAB".equals(claim.kind()) ? adapters.gitlab(payload,claim.marker(),claim.reconcileOnly())
+                    : adapters.youtrack(claim.payload(),claim.marker(),claim.reconcileOnly());
+                finish(plan,number,claim,result.found() ? "SUCCEEDED" : "UNKNOWN",result.url(),
+                    result.found() ? null : "No exact external marker found. Verify in the destination before retrying.");
+            } catch (RfcDeliveryAdapters.RemoteFailure ex) {
+                finish(plan,number,claim,ex.rejected() && !claim.reconcileOnly() ? "FAILED" : "UNKNOWN",null,ex.getMessage());
+            } catch (RuntimeException ex) {
+                finish(plan,number,claim,"UNKNOWN",null,"Delivery result could not be established. Reconcile before continuing.");
+            }
+        }
+        return state(projectId,review,auth);
+    }
+
+    private Claim claim(UUID plan,int number) {
+        var rows=db.queryForList("""
+            select kind,marker,payload::text as payload,status,attempts,
+                claimed_at < clock_timestamp()-interval '2 minutes' expired
+            from rfc_delivery_actions where plan_id=? and action_no=? for update
+            """,plan,number);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery action not found");
+        var row=rows.getFirst();
+        String state=(String)row.get("status");
+        if ("SUCCEEDED".equals(state)) return null;
+        if ("RUNNING".equals(state) && !Boolean.TRUE.equals(row.get("expired"))) throw conflict("Delivery action is in progress");
+        int attempt=(Integer)row.get("attempts")+1;
+        db.update("""
+            update rfc_delivery_actions set status='RUNNING',attempts=?,claimed_at=clock_timestamp()
+            where plan_id=? and action_no=?
+            """,attempt,plan,number);
+        return new Claim((String)row.get("kind"),(String)row.get("marker"),json.readTree((String)row.get("payload")),
+            "UNKNOWN".equals(state) || "RUNNING".equals(state),attempt);
+    }
+
+    private void finish(UUID plan,int number,Claim claim,String state,String url,String diagnostic) {
+        db.update("""
+            update rfc_delivery_actions set status=?,external_url=?,diagnostic=?
+            where plan_id=? and action_no=? and attempts=?
+            """,state,url,diagnostic,plan,number,claim.attempt());
+    }
+
+    private void enqueue(UUID plan,UUID review,int number,String kind,JsonNode payload) {
+        String marker="sddp-"+hash(review+":"+number+":"+kind).substring(0,32);
+        db.update("""
+            insert into rfc_delivery_actions(plan_id,action_no,marker,kind,payload,status)
+            values (?,?,?,?,cast(? as jsonb),'PENDING')
+            """,plan,number,marker,kind,json.writeValueAsString(payload));
+    }
+
+    private Map<String,Object> plan(UUID projectId,UUID review,UUID plan,boolean lock) {
+        var rows=db.queryForList("""
+            select digest,payload::text as payload,confirmed_at from rfc_delivery_plans
+            where project_id=? and review_id=? and id=?
+            """+(lock ? " for update" : ""),projectId,review,plan);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery plan not found");
+        return rows.getFirst();
+    }
+
+    private boolean matchesDestination(JsonNode payload) {
+        var saved=payload.path("destination");
+        var current=adapters.target();
+        return current.gitlab().equals(saved.path("gitlab").asText())
+            && current.repository().equals(saved.path("repository").asText())
+            && current.branch().equals(saved.path("branch").asText())
+            && current.youtrack().equals(saved.path("youtrack").asText())
+            && current.issueProject().equals(saved.path("issueProject").asText());
+    }
+
+    private String requirePublish(UUID projectId,Authentication auth) {
+        if (!permissions.hasPermission(auth,projectId.toString(),"publish"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Publication permission required");
+        if (!adapters.available(projectId))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Delivery is not configured for this project");
+        if (auth instanceof JwtAuthenticationToken jwt && jwt.getToken().getIssuer()!=null && jwt.getToken().getSubject()!=null)
+            return jwt.getToken().getIssuer()+"#"+jwt.getToken().getSubject();
+        if (auth!=null && auth.getPrincipal() instanceof OidcUser user && user.getIssuer()!=null)
+            return user.getIssuer()+"#"+user.getSubject();
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Personal identity required for publication");
+    }
+
+    private static String hash(String value) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+    }
+
+    private ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT,message); }
+}

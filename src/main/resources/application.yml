@@ -26,6 +26,15 @@ management:
       exposure:
         include: health,info,metrics
 sddp:
+  delivery:
+    project: ${SDDP_DELIVERY_PROJECT:}
+    gitlab-url: ${SDDP_DELIVERY_GITLAB_URL:}
+    gitlab-repository: ${SDDP_DELIVERY_GITLAB_REPOSITORY:}
+    gitlab-branch: ${SDDP_DELIVERY_GITLAB_BRANCH:main}
+    gitlab-token: ${SDDP_DELIVERY_GITLAB_TOKEN:}
+    youtrack-url: ${SDDP_DELIVERY_YOUTRACK_URL:}
+    youtrack-project: ${SDDP_DELIVERY_YOUTRACK_PROJECT:}
+    youtrack-token: ${SDDP_DELIVERY_YOUTRACK_TOKEN:}
   mcp:
     server-enabled: ${SDDP_MCP_SERVER_ENABLED:false}
     endpoint: ${SDDP_MCP_ENDPOINT:}

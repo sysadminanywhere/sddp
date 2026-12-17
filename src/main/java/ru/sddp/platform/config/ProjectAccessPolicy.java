@@ -24,6 +24,8 @@ public class ProjectAccessPolicy {
         if (!read) {
             permission = "specifications".equals(resource) && (parts.length < 8 || !"change-sets".equals(parts[7]))
                 ? "edit" : "design";
+            if ("rfc-reviews".equals(resource) && parts.length>=8 && "delivery".equals(parts[7]))
+                permission="publish";
         }
         return hasPermission(authentication,parts[4],permission);
     }
