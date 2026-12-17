@@ -33,6 +33,21 @@ class ProjectAccessPolicyTest {
         assertFalse(policy.isAllowed(token, "/api/v1/projects/" + PROJECT + "/services"));
     }
 
+    @Test
+    void granularPermissionsRestrictWritesAndLegacyGlobalRoute() {
+        var jwt = Jwt.withTokenValue("test-token").header("alg","none").claim("sub","analyst")
+            .claim("projects",List.of(PROJECT))
+            .claim("project_permissions",java.util.Map.of(PROJECT,List.of("read","edit"))).build();
+        var token = new JwtAuthenticationToken(jwt,List.of());
+        String base = "/api/v1/projects/"+PROJECT;
+        assertTrue(policy.isAllowed(token,base+"/snapshot","POST"));
+        assertTrue(policy.isAllowed(token,base+"/specifications/rfc","PATCH"));
+        assertFalse(policy.isAllowed(token,base+"/specifications/rfc/change-sets","POST"));
+        assertFalse(policy.isAllowed(token,base+"/connections","POST"));
+        assertFalse(policy.isAllowedForProject(token,PROJECT));
+        assertFalse(policy.hasPermission(token,PROJECT,"approve"));
+    }
+
     private JwtAuthenticationToken token(List<String> projects, List<SimpleGrantedAuthority> authorities) {
         var jwt = Jwt.withTokenValue("test-token").header("alg", "none")
             .claim("sub", "user").claim("projects", projects)

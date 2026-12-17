@@ -144,6 +144,21 @@ const assert = require('node:assert/strict');
     await page.evaluate(id=>window.dispatchEvent(new CustomEvent('sddp:graph-edge-click',{detail:{id}})),liveEdge.id);
     await page.getByRole('link',{name:'REQ-001 · RFC-204'}).click();
     await page.locator('#workspace #name').getByText('RFC-204').waitFor();
+    await page.click('#architecture');
+    await page.click('#capture');
+    await page.getByText('Baseline saved.').waitFor();
+    await page.click('#compare');
+    await page.getByRole('combobox',{name:'Architecture object'}).selectOption({label:'Billing'});
+    await page.getByRole('textbox',{name:'Block requirement ID'}).fill('REQ-001');
+    const blockSave = page.waitForResponse(r=>r.request().method()==='PATCH');
+    await page.getByRole('button',{name:'Insert architecture block'}).click();
+    assert.ok((await blockSave).ok());
+    const renamed = await page.request.put(api+'/'+project+'/services/'+billing.id,{
+      data:{name:'Billing renamed',serviceType:'CORE'}});
+    assert.ok(renamed.ok());
+    await page.getByRole('button',{name:'Rich view'}).click();
+    await page.getByText('/service · REQ-001',{exact:true}).click();
+    await page.locator('#fields details pre').getByText(/"name": "Billing"/).waitFor();
     console.log('Feature RFC browser flow passed');
   } finally {
     if (project) await page.request.delete(api+'/'+project);

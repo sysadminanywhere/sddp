@@ -70,6 +70,26 @@
     $('fields').replaceChildren(...spec.document.blocks.map((block, index) => {
       const wrapper = document.createElement('div');
       const name = tr('Block ','Блок ') + (index + 1);
+      const reference = block.markdown.trim().match(
+        /^\/(service|openapi|architecture|mapping) ([0-9a-f-]{36}) ([0-9a-f-]{36}) ([A-Za-z0-9][A-Za-z0-9._-]{0,79})$/i);
+      if (rich && reference) {
+        const [,kind,baseline,object,requirement] = reference;
+        const card = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = '/'+kind+' · '+requirement;
+        const data = document.createElement('pre');
+        card.append(title,data);
+        wrapper.append(card);
+        const query = new URLSearchParams({kind,object});
+        card.addEventListener('toggle',async ()=>{
+          if (!card.open || data.textContent) return;
+          try {
+            const value = await (await request(endpoint()+'/architecture-blocks/'+baseline+'?'+query)).json();
+            data.textContent = JSON.stringify(value,null,2);
+          } catch (e) { data.textContent = e.message; }
+        });
+        return wrapper;
+      }
       if (rich) {
         const host = document.createElement('div');
         wrapper.append(host);
@@ -103,6 +123,47 @@
     if (compared) renderComparison(compared);
   }
   $('mode').onclick = () => { rich = !rich; draw(); };
+
+  function architectureBlockForm(container, baseline, graph, apis) {
+    const form = document.createElement('form');
+    form.className = 'button-row';
+    const kind = document.createElement('select');
+    kind.setAttribute('aria-label',tr('Block type','Тип блока'));
+    for (const name of ['service','openapi','architecture','mapping']) kind.add(new Option('/'+name,name));
+    const object = document.createElement('select');
+    object.setAttribute('aria-label',tr('Architecture object','Объект архитектуры'));
+    const requirement = document.createElement('input');
+    requirement.required = true;
+    requirement.placeholder = 'REQ-001';
+    requirement.setAttribute('aria-label',tr('Block requirement ID','ID требования блока'));
+    const submit = document.createElement('button');
+    submit.textContent = tr('Insert architecture block','Вставить архитектурный блок');
+    const refresh = () => {
+      const choices = kind.value==='service' ? graph.nodes : kind.value==='openapi' ? apis : graph.edges;
+      object.replaceChildren(...choices.map(o=>new Option(o.name
+        ? o.name+(o.version ? ' v'+o.version : '') : o.targetApi+' · '+o.id.slice(0,8),o.id)));
+      submit.disabled = !choices.length;
+    };
+    kind.onchange = refresh;
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(requirement.value)) {
+        feedback(tr('Enter a requirement ID such as REQ-001.','Введите ID требования, например REQ-001.'));
+        return;
+      }
+      if (spec.document.blocks.length>=500) {
+        feedback(tr('The document has reached the block limit.','Достигнут предел числа блоков.'));
+        return;
+      }
+      spec.document.blocks.push({id:crypto.randomUUID(),
+        markdown:'/'+kind.value+' '+baseline+' '+object.value+' '+requirement.value});
+      draw();
+      schedule();
+    };
+    form.append(kind,object,requirement,submit);
+    refresh();
+    container.append(form);
+  }
 
   async function baselines(selected) {
     const active = spec;
@@ -322,6 +383,7 @@
         };
         container.append(validate);
         if (!compared) {
+        architectureBlockForm(container,id,graph,apis);
         draftForms(container,route,graph,apis,result.proposals,env);
         for (const edge of graph.edges) {
           if (result.proposals.some(p=>p.id===edge.id)) continue;

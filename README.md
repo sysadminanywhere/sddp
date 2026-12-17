@@ -82,6 +82,8 @@ Use **Rich view** for visual editing. Switching views preserves the original Mar
 
 On an isolated test instance, set `SDDP_ARCHITECTURE_TRIAL_PROJECT` to the UUID of one disposable project. Its `POST /api/v1/projects/{projectId}/change-sets/{id}/trial-apply` endpoint accepts DEV drafts and checks the applied IR against the preview in the same transaction. An empty setting disables the endpoint.
 
+With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
+
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
 
 The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.

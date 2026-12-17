@@ -81,6 +81,35 @@ public class ChangeSetController {
 
     public record Difference(String collection,String id,JsonNode before,JsonNode current) {}
 
+    @GetMapping("/specifications/{specId}/architecture-blocks/{setId}")
+    public JsonNode architectureBlock(@PathVariable UUID projectId,@PathVariable UUID specId,@PathVariable UUID setId,
+            @RequestParam String kind,@RequestParam UUID object) {
+        String collection = switch (kind) {
+            case "service" -> "services";
+            case "openapi" -> "apis";
+            case "architecture", "mapping" -> "connections";
+            default -> throw new IllegalArgumentException("Unknown architecture block kind");
+        };
+        var rows = db.queryForList("""
+            select b.model::text from architecture_revisions b join change_sets c
+            on c.project_id=b.project_id and c.base_id=b.id
+            where c.project_id=? and c.spec_id=? and c.id=?
+            """,String.class,projectId,specId,setId);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Architecture baseline not found");
+        var model = json.readTree(rows.getFirst());
+        var item = model.path(collection).path(object.toString());
+        if (item.isMissingNode()) throw new ResourceNotFoundException("Architecture object not found");
+        if ("mapping".equals(kind)) return item.path("mapping_rules");
+        if ("architecture".equals(kind)) {
+            var result = json.createObjectNode();
+            result.set("connection",item);
+            result.set("source",model.path("services").path(item.path("source_service_id").asText()));
+            result.set("target",model.path("services").path(item.path("target_service_id").asText()));
+            return result;
+        }
+        return item;
+    }
+
     public record RequirementLink(@NotNull UUID connectionId,
         @jakarta.validation.constraints.NotNull
         @jakarta.validation.constraints.Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,79}") String requirementKey) {}

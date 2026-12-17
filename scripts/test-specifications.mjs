@@ -153,6 +153,17 @@ try {
       sourceServiceId:extra.id}});
     await post(currentPath+'/operations',{connectionId:edge.id,mapping:{
       mappingRules:{target_api:'pay v1',transformations:[]}}});
+    if (process.env.SDDP_TRIAL_REJECT_HOST) {
+      const injected = randomUUID();
+      await post(currentPath+'/operations',{connectionId:injected,connection:{
+        ...newConnection.connection,sourceServiceId:extra.id,
+        connectionSettings:{...newConnection.connection.connectionSettings,host:process.env.SDDP_TRIAL_REJECT_HOST}}});
+      const beforeFailure = await post('/snapshot',{});
+      const failure = await fetch(project+currentPath+'/trial-apply',{method:'POST'});
+      assert.equal(failure.status,500);
+      assert.deepEqual(await post('/snapshot',{}),beforeFailure);
+      assert.equal((await fetch(project+currentPath+'/operations/'+injected,{method:'DELETE'})).status,204);
+    }
     const conflictingEdge = randomUUID();
     await post(currentPath+'/operations',{...newConnection,connectionId:conflictingEdge,
       connection:{...newConnection.connection,environment:'PROD'}});

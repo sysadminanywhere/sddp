@@ -34,7 +34,8 @@ public class OidcSecurityConfiguration {
     @Bean
     SecurityFilterChain oidcSecurityFilterChain(HttpSecurity http, ProjectAccessPolicy projectAccess) throws Exception {
         AuthorizationManager<RequestAuthorizationContext> projectAuthorization = (authentication, context) ->
-            new AuthorizationDecision(projectAccess.isAllowed(authentication.get(), context.getRequest().getRequestURI()));
+            new AuthorizationDecision(projectAccess.isAllowed(authentication.get(), context.getRequest().getRequestURI(),
+                context.getRequest().getMethod()));
 
         http.csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
