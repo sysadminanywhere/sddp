@@ -6,10 +6,17 @@ const {chromium} = require('playwright');
   const origin=new URL(process.env.SDDP_TEST_ORIGIN);
   assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
   const requests=[];
+  let nextResponse;
   const provider=createServer(async (req,res)=>{
     let data='';
     for await (const chunk of req) data+=chunk;
     requests.push(JSON.parse(data));
+    if (nextResponse) {
+      const fixture=nextResponse;
+      nextResponse=undefined;
+      await fixture(res);
+      return;
+    }
     res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
       choices:[{message:{content:'## Proposed requirement'}}]
     }));
@@ -47,6 +54,42 @@ const {chromium} = require('playwright');
     const accepted=await (await page.request.get(route)).json();
     assert.equal(accepted.document.blocks[0].markdown,'## Proposed requirement');
     assert.deepEqual(accepted.document.blocks.slice(1),spec.document.blocks.slice(1));
+    nextResponse=res=>res.writeHead(503).end('offline');
+    const failed=page.waitForResponse(response=>response.url().endsWith('/ai-proposals'));
+    await page.getByRole('button',{name:'Generate proposal'}).click();
+    assert.equal((await failed).status(),502);
+    await page.getByRole('button',{name:'AI run history'}).click();
+    await page.locator('#ai-preview').getByText(/draft-openapi v1 .*FAILED/).waitFor();
+    const stale=await page.request.post(route+'/ai-proposals',{data:{block:spec.document.blocks[0].id,
+      revision:spec.version,skill:'draft-openapi',version:1,allowRemote:false}});
+    assert.equal(stale.status(),409);
+    assert.equal(requests.length,3);
+    const history=await (await page.request.get(route+'/ai-runs')).json();
+    assert.equal(history.length,3);
+    assert.ok(history.every(row=>!JSON.stringify(row).includes('Proposed requirement')));
+    let releaseProvider;
+    let providerStarted;
+    const waiting=new Promise(resolve=>{ providerStarted=resolve; });
+    const release=new Promise(resolve=>{ releaseProvider=resolve; });
+    nextResponse=async res=>{
+      providerStarted();
+      await release;
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
+        choices:[{message:{content:'Stale suggestion'}}]
+      }));
+    };
+    const latest=await page.request.get(route);
+    const savedRfc=await latest.json();
+    const inFlight=page.request.post(route+'/ai-proposals',{data:{block:spec.document.blocks[0].id,
+      revision:savedRfc.version,skill:'draft-openapi',version:1,allowRemote:false}});
+    try {
+      await waiting;
+      savedRfc.document.blocks[0].markdown='Newer manual edit';
+      const changed=await page.request.patch(route,{data:savedRfc.document,headers:{'If-Match':latest.headers().etag}});
+      assert.equal(changed.status(),200);
+    } finally { releaseProvider(); }
+    assert.equal((await inFlight).status(),409);
+    assert.equal((await (await page.request.get(route+'/ai-runs')).json())[0].status,'STALE');
     console.log('Versioned AI skill, local provider and explicit discard/accept passed');
   } finally {
     if (page && project) await page.request.delete(api+'/'+project);

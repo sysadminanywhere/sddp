@@ -88,6 +88,8 @@ In the RFC Architecture tab, **Run global checks** shows Architecture Health for
 
 RFC AI uses an OpenAI-compatible Chat Completions endpoint. Set `SDDP_AI_MODE` to `LOCAL` for a loopback endpoint or `REMOTE` for HTTPS, then set `SDDP_AI_ENDPOINT` to the full completion URL and `SDDP_AI_MODEL` to the model name. An endpoint can require `SDDP_AI_TOKEN`. The default mode is `DISABLED`. The editor shows the destination before sending the selected saved block. Accepting a proposal is an explicit edit.
 
+Remote mode redacts email addresses and known credential patterns. Review the saved block for other sensitive material before sending. The run history records the RFC revision, block ID, skill version, provider and status. Prompt and response text are excluded from the history.
+
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.

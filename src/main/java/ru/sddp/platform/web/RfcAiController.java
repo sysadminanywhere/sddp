@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import ru.sddp.platform.service.ResourceNotFoundException;
 import ru.sddp.platform.service.RfcAiProvider;
+import ru.sddp.platform.service.AiContextFilter;
 
 @RestController
 @RequestMapping("/api/v1/projects/{projectId}/specifications")
@@ -18,7 +19,7 @@ public class RfcAiController {
     public record Skill(String key,int version,String title) {}
     public record Request(@NotNull UUID block,@Min(1) long revision,
                           @NotBlank @Size(max=60) String skill,@Min(1) int version,boolean allowRemote) {}
-    public record Proposal(UUID block,long revision,String skill,int version,String markdown) {}
+    public record Proposal(UUID run,UUID block,long revision,String skill,int version,String markdown,int redactions) {}
     private final JdbcTemplate db;
     private final RfcAiProvider provider;
 
@@ -31,9 +32,20 @@ public class RfcAiController {
     public Map<String,Object> skills(@PathVariable UUID projectId) {
         if (db.queryForList("select id from projects where id=?",UUID.class,projectId).isEmpty())
             throw new ResourceNotFoundException("Project not found");
-        return Map.of("provider",provider.status(),"skills",db.query("""
+        return Map.of("provider",provider.status(),"contextFilter",provider.status().mode()==RfcAiProvider.Mode.REMOTE
+            ? "KNOWN_SECRET_PATTERNS_AND_EMAIL" : "NONE","skills",db.query("""
             select skill_key,version,title from ai_skill_versions order by skill_key,version desc
             """,(row,index)->new Skill(row.getString(1),row.getInt(2),row.getString(3))));
+    }
+
+    @GetMapping("/{id}/ai-runs")
+    public List<Map<String,Object>> runs(@PathVariable UUID projectId,@PathVariable UUID id) {
+        if (db.queryForList("select id from specifications where project_id=? and id=?",UUID.class,projectId,id).isEmpty())
+            throw new ResourceNotFoundException("RFC not found");
+        return db.queryForList("""
+            select id,revision,block_id,skill_key,skill_version,provider_mode,provider_model,redactions,status,created_at
+            from rfc_ai_runs where project_id=? and specification_id=? order by created_at desc,id limit 20
+            """,projectId,id);
     }
 
     @PostMapping("/{id}/ai-proposals")
@@ -54,11 +66,31 @@ public class RfcAiController {
         var skill=db.queryForList("select instruction from ai_skill_versions where skill_key=? and version=?",
             String.class,request.skill(),request.version());
         if (skill.isEmpty()) throw new ResourceNotFoundException("Skill version not found");
+        var context=mode==RfcAiProvider.Mode.REMOTE ? AiContextFilter.apply(input.getFirst())
+            : new AiContextFilter.Filtered(input.getFirst(),0);
+        UUID run=UUID.randomUUID();
+        db.update("""
+            insert into rfc_ai_runs(id,project_id,specification_id,revision,block_id,skill_key,skill_version,
+                provider_mode,provider_model,redactions,status) values (?,?,?,?,?,?,?,?,?,?,'RUNNING')
+            """,run,projectId,id,request.revision(),request.block(),request.skill(),request.version(),
+            mode.name(),provider.status().model(),context.matches());
+        String markdown;
         try {
-            return new Proposal(request.block(),request.revision(),request.skill(),request.version(),
-                provider.propose(skill.getFirst(),input.getFirst()));
+            markdown=provider.propose(skill.getFirst(),context.markdown());
         } catch (IllegalStateException ex) {
+            recordStatus(projectId,run,"FAILED");
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"AI provider did not return a usable proposal");
         }
+        if (db.queryForList("select id from specifications where project_id=? and id=? and version=?",
+                UUID.class,projectId,id,request.revision()).isEmpty()) {
+            recordStatus(projectId,run,"STALE");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The RFC changed while AI was processing");
+        }
+        recordStatus(projectId,run,"PREVIEW");
+        return new Proposal(run,request.block(),request.revision(),request.skill(),request.version(),markdown,context.matches());
+    }
+
+    private void recordStatus(UUID projectId,UUID run,String status) {
+        db.update("update rfc_ai_runs set status=? where project_id=? and id=?",status,projectId,run);
     }
 }

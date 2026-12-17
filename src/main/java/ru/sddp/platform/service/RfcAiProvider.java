@@ -56,7 +56,12 @@ public class RfcAiProvider {
         try {
             var response=call.get(25,TimeUnit.SECONDS);
             if (response.statusCode()/100!=2) throw new IllegalStateException("AI provider returned HTTP "+response.statusCode());
-            var text=json.readTree(response.body()).path("choices").path(0).path("message").path("content").asText("");
+            String text;
+            try {
+                text=json.readTree(response.body()).path("choices").path(0).path("message").path("content").asText("");
+            } catch (tools.jackson.core.JacksonException ex) {
+                throw new IllegalStateException("AI provider returned invalid JSON",ex);
+            }
             if (text.isBlank() || text.length()>8000) throw new IllegalStateException("Unexpected AI response");
             return text;
         } catch (ExecutionException | TimeoutException ex) {

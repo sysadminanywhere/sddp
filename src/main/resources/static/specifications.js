@@ -270,6 +270,12 @@
     $('ai-destination').textContent=provider.mode==='DISABLED'
       ? tr('AI is disabled.','AI выключен.')
       : provider.mode+' · '+provider.destination+' · '+provider.model;
+    if (result.contextFilter==='KNOWN_SECRET_PATTERNS_AND_EMAIL') {
+      const notice=document.createElement('p');
+      notice.textContent=tr('Known credential patterns and email addresses are redacted. Review the saved block before sending.',
+        'Типовые шаблоны учётных данных и email скрываются. Проверьте сохранённый блок перед отправкой.');
+      $('ai-destination').append(notice);
+    }
     if (provider.mode==='DISABLED') return;
     const blocks=document.createElement('select');
     blocks.setAttribute('aria-label',tr('Block for AI','Блок для AI'));
@@ -299,6 +305,8 @@
         const replacement=document.createElement('textarea');
         replacement.setAttribute('aria-label',tr('AI proposed Markdown','Markdown от AI'));
         replacement.value=proposal.markdown;
+        const info=document.createElement('p');
+        info.textContent=selected.title+' · v'+proposal.version+' · '+tr('redactions','замены')+': '+proposal.redactions;
         const accept=document.createElement('button');
         accept.textContent=tr('Accept AI proposal','Принять предложение AI');
         accept.onclick=()=>{
@@ -314,11 +322,27 @@
         const reject=document.createElement('button');
         reject.textContent=tr('Discard AI proposal','Отменить предложение AI');
         reject.onclick=()=>preview.replaceChildren();
-        preview.append(replacement,accept,reject);
+        preview.append(info,replacement,accept,reject);
       } catch (e) { feedback(e.message); }
       finally { run.disabled=false; }
     };
-    $('ai-form').replaceChildren(blocks,skill,run);
+    const history=document.createElement('button');
+    history.textContent=tr('AI run history','История запусков AI');
+    history.onclick=async ()=>{
+      try {
+        const rows=await (await request(endpoint()+'/ai-runs')).json();
+        if (spec!==active || accessLost) return;
+        const list=document.createElement('ul');
+        for (const row of rows) {
+          const item=document.createElement('li');
+          item.textContent=[new Date(row.created_at).toLocaleString(),row.skill_key+' v'+row.skill_version,
+            row.provider_mode,row.provider_model,row.status].join(' · ');
+          list.append(item);
+        }
+        $('ai-preview').replaceChildren(list);
+      } catch (e) { feedback(e.message); }
+    };
+    $('ai-form').replaceChildren(blocks,skill,run,history);
   }
   $('mode').onclick = () => { rich = !rich; draw(); };
 
