@@ -26,6 +26,11 @@ management:
       exposure:
         include: health,info,metrics
 sddp:
+  ai:
+    mode: ${SDDP_AI_MODE:DISABLED}
+    endpoint: ${SDDP_AI_ENDPOINT:}
+    model: ${SDDP_AI_MODEL:}
+    token: ${SDDP_AI_TOKEN:}
   specifications:
     collaboration-enabled: ${SDDP_COLLABORATION_ENABLED:false}
   audit:

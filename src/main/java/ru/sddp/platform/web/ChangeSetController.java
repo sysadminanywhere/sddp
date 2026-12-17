@@ -392,7 +392,54 @@ public class ChangeSetController {
         return ir.buildProjected(projectId,code,edges,drafts(projectId,id));
     }
 
-    public record Finding(String code,String severity,String status,String source,String recommendation) {}
+    public record Finding(String code,String severity,String status,String source,String recommendation,
+                          UUID objectId, UUID relatedId) {
+        Finding(String code,String severity,String status,String source,String recommendation) {
+            this(code,severity,status,source,recommendation,null,null);
+        }
+    }
+
+    public record LocatedFinding(Finding finding,List<UUID> blocks,UUID graphObject) {}
+    public record Health(UUID changeSet,long revision,String environment,java.time.Instant checkedAt,String candidate,
+                         Map<String,Long> totals,List<LocatedFinding> findings) {}
+
+    @GetMapping("/change-sets/{id}/health")
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Health health(@PathVariable UUID projectId,@PathVariable UUID id,@RequestParam String environment,
+                         @RequestParam long revision) {
+        var candidates=db.queryForList("""
+            select r.document::text as document,encode(sha256(convert_to(jsonb_build_array(
+                c.base_id,r.version,r.document,sddp_architecture(c.project_id),cast(? as text),
+                (select jsonb_agg(jsonb_build_array(o.object_id,o.operation,o.payload) order by o.object_id)
+                 from change_operations o where o.project_id=c.project_id and o.change_set_id=c.id)
+            )::text,'UTF8')),'hex') as digest
+            from change_sets c join spec_revisions r on r.project_id=c.project_id and r.spec_id=c.spec_id
+            where c.project_id=? and c.id=? and r.version=?
+            """,environment,projectId,id,revision);
+        if (candidates.isEmpty()) throw new ResourceNotFoundException("RFC revision not found for this change set");
+        var row=candidates.getFirst();
+        var blocks=json.readTree((String)row.get("document")).path("blocks");
+        var references=new HashMap<UUID,List<UUID>>();
+        for (var block : blocks) {
+            String[] fields=block.path("markdown").asText().strip().split("\\s+");
+            if (fields.length!=4 || !Set.of("/service","/openapi","/architecture","/mapping").contains(fields[0])) continue;
+            try {
+                var object=UUID.fromString(fields[2]);
+                references.computeIfAbsent(object,key->new ArrayList<>()).add(UUID.fromString(block.path("id").asText()));
+            } catch (IllegalArgumentException ignored) { /* Free-form Markdown is not a structured reference. */ }
+        }
+        var totals=new LinkedHashMap<String,Long>();
+        for (String status : List.of("PASSED","VIOLATION","NOT_CHECKED","EXECUTION_ERROR")) totals.put(status,0L);
+        var located=new ArrayList<LocatedFinding>();
+        for (var finding : checks(projectId,id,environment)) {
+            totals.merge(finding.status(),1L,Long::sum);
+            var matches=new LinkedHashSet<UUID>();
+            if (finding.objectId()!=null) matches.addAll(references.getOrDefault(finding.objectId(),List.of()));
+            if (finding.relatedId()!=null) matches.addAll(references.getOrDefault(finding.relatedId(),List.of()));
+            located.add(new LocatedFinding(finding,List.copyOf(matches),finding.relatedId()));
+        }
+        return new Health(id,revision,environment,java.time.Instant.now(),(String)row.get("digest"),totals,located);
+    }
 
     public record MappingSample(@NotNull JsonNode input,@NotNull JsonNode mapping) {}
 
@@ -474,7 +521,8 @@ public class ChangeSetController {
                 for (var issue : issues) {
                     boolean review="SCHEMA_REVIEW".equals(issue.code());
                     findings.add(new Finding(issue.code(),review ? "INFO" : "WARNING",
-                        review ? "NOT_CHECKED" : "VIOLATION",issue.path(),"Review compatibility before rebinding consumers."));
+                        review ? "NOT_CHECKED" : "VIOLATION",issue.path(),"Review compatibility before rebinding consumers.",
+                        UUID.fromString(previous.path("id").asText()),UUID.fromString(next.path("serviceId").asText())));
                 }
             }
             if (projectId.toString().equals(idempotencyProject)) {

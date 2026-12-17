@@ -84,6 +84,10 @@ On an isolated test instance, set `SDDP_ARCHITECTURE_TRIAL_PROJECT` to the UUID 
 
 The REST generator accepts OpenAPI's string `Idempotency-Key` header and reuses the caller-provided value across retries. Set `SDDP_ARCHITECTURE_IDEMPOTENCY_PROJECT` to a project UUID to flag imported POST and PATCH operations that do not require this header. The check covers the contract, while replay behavior depends on the target service. The mapping preview accepts sample JSON and supports `RUBLES_TO_KOPECKS` with half-up rounding and a signed 64-bit result.
 
+In the RFC Architecture tab, **Run global checks** shows Architecture Health for the selected environment and revision. Contract diagnostics can link to referenced RFC blocks and graph services.
+
+RFC AI uses an OpenAI-compatible Chat Completions endpoint. Set `SDDP_AI_MODE` to `LOCAL` for a loopback endpoint or `REMOTE` for HTTPS, then set `SDDP_AI_ENDPOINT` to the full completion URL and `SDDP_AI_MODEL` to the model name. An endpoint can require `SDDP_AI_TOKEN`. The default mode is `DISABLED`. The editor shows the destination before sending the selected saved block. Accepting a proposal is an explicit edit.
+
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.

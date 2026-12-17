@@ -7,6 +7,7 @@
   const failed = tr('Request failed. Export local edits before reloading.', 'Ошибка запроса. Перед перезагрузкой выгрузите локальные изменения.');
   const saved = tr('Saved', 'Сохранено');
   let baseDocument;
+  let healthReport;
   let accessLost = false;
   let liveEditor = null;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
@@ -83,6 +84,8 @@
       const next = await result.json();
       etag = result.headers.get('etag');
       spec.version = next.version;
+      healthReport = undefined;
+      placeDiagnostics();
       baseDocument = structuredClone(next.document);
       $('versions').prepend(new Option('v' + next.version, next.version, true, true));
       dirty = body !== JSON.stringify(spec.document);
@@ -116,6 +119,7 @@
       const latest = await response.json();
       if (spec!==current || etag!==startTag || saving || loading || accessLost || dirty || compared) return;
       spec = latest;
+      healthReport = undefined;
       baseDocument = structuredClone(latest.document);
       etag = response.headers.get('etag');
       $('versions').prepend(new Option('v'+latest.version,latest.version,true,true));
@@ -186,6 +190,7 @@
     $('notice').textContent = '';
     $('fields').replaceChildren(...spec.document.blocks.map((block, index) => {
       const wrapper = document.createElement('div');
+      wrapper.dataset.blockId=block.id;
       const name = tr('Block ','Блок ') + (index + 1);
       const reference = block.markdown.trim().match(
         /^\/(service|openapi|architecture|mapping) ([0-9a-f-]{36}) ([0-9a-f-]{36}) ([A-Za-z0-9][A-Za-z0-9._-]{0,79})$/i);
@@ -238,6 +243,82 @@
       return wrapper;
     }));
     if (compared) renderComparison(compared);
+    placeDiagnostics();
+  }
+
+  function placeDiagnostics() {
+    $('fields').querySelectorAll('[data-health-note]').forEach(note=>note.remove());
+    for (const entry of healthReport?.findings ?? []) {
+      for (const id of entry.blocks) {
+        const block=[...$('fields').children].find(element=>element.dataset.blockId===id);
+        if (!block) continue;
+        const note=document.createElement('p');
+        note.className='hint';
+        note.dataset.healthNote='';
+        note.textContent=entry.finding.severity+' · '+entry.finding.code+' · '+entry.finding.source;
+        block.prepend(note);
+      }
+    }
+  }
+
+  async function loadAiTools() {
+    const active=spec;
+    const result=await (await request(base+'/ai-skills')).json();
+    if (spec!==active || compared) return;
+    $('ai-tools').hidden=false;
+    const {provider,skills}=result;
+    $('ai-destination').textContent=provider.mode==='DISABLED'
+      ? tr('AI is disabled.','AI выключен.')
+      : provider.mode+' · '+provider.destination+' · '+provider.model;
+    if (provider.mode==='DISABLED') return;
+    const blocks=document.createElement('select');
+    blocks.setAttribute('aria-label',tr('Block for AI','Блок для AI'));
+    for (const [index,block] of spec.document.blocks.entries())
+      blocks.add(new Option(tr('Block ','Блок ')+(index+1),block.id));
+    const skill=document.createElement('select');
+    skill.setAttribute('aria-label',tr('AI skill version','Версия навыка AI'));
+    skills.forEach((value,index)=>skill.add(new Option(value.title+' · v'+value.version,index)));
+    const run=document.createElement('button');
+    run.textContent=provider.mode==='REMOTE'
+      ? tr('Send this block to remote AI','Отправить этот блок внешнему AI')
+      : tr('Generate proposal','Получить предложение');
+    run.onclick=async ()=>{
+      if (spec!==active || dirty || saving || liveEditor || accessLost) return feedback(tr('Save the RFC before requesting AI.','Сохраните RFC перед запросом к AI.'));
+      const selected=skills[Number(skill.value)];
+      const block=blocks.value;
+      const revision=spec.version;
+      run.disabled=true;
+      const preview=$('ai-preview');
+      preview.replaceChildren();
+      try {
+        const proposal=await (await request(endpoint()+'/ai-proposals',{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({
+            revision,block,skill:selected.key,version:selected.version,allowRemote:provider.mode==='REMOTE'
+          })})).json();
+        if (spec!==active || accessLost) return;
+        const replacement=document.createElement('textarea');
+        replacement.setAttribute('aria-label',tr('AI proposed Markdown','Markdown от AI'));
+        replacement.value=proposal.markdown;
+        const accept=document.createElement('button');
+        accept.textContent=tr('Accept AI proposal','Принять предложение AI');
+        accept.onclick=()=>{
+          if (spec!==active || spec.version!==revision || dirty || saving || liveEditor || accessLost)
+            return feedback(tr('The RFC changed. Generate a new proposal.','RFC изменился. Получите новое предложение.'));
+          const target=spec.document.blocks.find(item=>item.id===block);
+          if (!target || replacement.value.length>200000) return;
+          target.markdown=replacement.value;
+          preview.replaceChildren();
+          draw();
+          schedule();
+        };
+        const reject=document.createElement('button');
+        reject.textContent=tr('Discard AI proposal','Отменить предложение AI');
+        reject.onclick=()=>preview.replaceChildren();
+        preview.append(replacement,accept,reject);
+      } catch (e) { feedback(e.message); }
+      finally { run.disabled=false; }
+    };
+    $('ai-form').replaceChildren(blocks,skill,run);
   }
   $('mode').onclick = () => { rich = !rich; draw(); };
 
@@ -744,13 +825,15 @@
         filter.append(relatedOnly,tr(' Proposed objects only',' Только объекты из предложений'));
         container.append(filter);
         const showGraph = () => {
+          const marked=new Set((healthReport?.findings ?? [])
+            .filter(entry=>entry.finding.status==='VIOLATION').map(entry=>entry.graphObject));
           const related = new Set([
             ...proposals.flatMap(edge=>[edge.source,edge.target]),
             ...result.proposals.filter(p=>p.operation==='ADD_API_VERSION').map(p=>p.serviceId)
           ]);
           window.dispatchEvent(new CustomEvent('sddp:graph-data',{detail:{
             nodes:graph.nodes.filter(n=>!relatedOnly.checked || related.has(n.id))
-              .map(n=>({id:n.id,label:n.name,kind:n.serviceType.toLowerCase()})),
+              .map(n=>({id:n.id,label:(marked.has(n.id) ? '⚠ ' : '')+n.name,kind:n.serviceType.toLowerCase()})),
             edges:[...edges.values()].filter(e=>!relatedOnly.checked || e.operation)
               .map(e=>({id:e.id,source:e.source,target:e.target,
                 label:(e.operation ? (e.operation==='ADD_CONNECTION' ? '+ ' : '~ ') : '')+(e.targetApi ?? e.transportType),
@@ -781,17 +864,49 @@
           checks.disabled=true;
           try {
             const query='?environment='+encodeURIComponent(env);
-            const [findings,impact]=await Promise.all([
-              request(route+'/checks'+query).then(response=>response.json()),
+            const checkedVersion=spec.version;
+            const [health,impact]=await Promise.all([
+              request(route+'/health'+query+'&revision='+checkedVersion).then(response=>response.json()),
               request(route+'/impact').then(response=>response.json())
             ]);
-            if (!container.contains(checks)) return;
-            const report=document.createElement('ul');
+            if (!container.contains(checks) || spec.version!==checkedVersion) return;
+            healthReport=health;
+            placeDiagnostics();
+            showGraph();
+            const report=document.createElement('section');
             report.dataset.checkReport='';
-            for (const finding of findings) {
+            const heading=document.createElement('h3');
+            heading.textContent=tr('Architecture Health','Состояние архитектуры');
+            const detail=document.createElement('p');
+            detail.textContent=env+' · v'+health.revision+' · '+new Date(health.checkedAt).toLocaleString()
+              +' · '+Object.entries(health.totals).map(([key,value])=>key+': '+value).join(' · ');
+            const list=document.createElement('ul');
+            report.append(heading,detail,list);
+            for (const {finding,blocks,graphObject} of health.findings) {
               const row=document.createElement('li');
               row.textContent=[finding.status,finding.code,finding.source,finding.recommendation].filter(Boolean).join(' · ');
-              report.append(row);
+              for (const id of blocks) {
+                const link=document.createElement('button');
+                link.textContent=tr('Show RFC block','Показать блок RFC');
+                link.onclick=()=>{
+                  showTab(tabs[0]);
+                  [...$('fields').children].find(element=>element.dataset.blockId===id)?.scrollIntoView({block:'center'});
+                };
+                row.append(' ',link);
+              }
+              if (graphObject) {
+                const link=document.createElement('button');
+                link.textContent=tr('Show on graph','Показать на графе');
+                link.onclick=()=>{
+                  relatedOnly.checked=false;
+                  showGraph();
+                  $('graph').scrollIntoView({block:'center'});
+                  const node=[...$('graph').querySelectorAll('[data-id]')].find(element=>element.dataset.id===graphObject);
+                  node?.focus();
+                };
+                row.append(' ',link);
+              }
+              list.append(row);
             }
             for (const item of impact) {
               const row=document.createElement('li');
@@ -800,7 +915,7 @@
                   ? tr('Potential upstream impact','Возможное косвенное влияние')
                   : tr('Direct dependency','Прямая зависимость'))+
                 ' · '+tr('mapping rules','правила маппинга')+': '+item.mapping_rules;
-              report.append(row);
+              list.append(row);
             }
             container.querySelector('[data-check-report]')?.remove();
             checks.after(report);
@@ -872,6 +987,10 @@
       const history = await (await request(url + '/revisions')).json();
       const old = version && Number(version) !== latest.version;
       spec = old ? await (await request(url + '?version=' + version)).json() : latest;
+      healthReport=undefined;
+      $('ai-tools').hidden=true;
+      $('ai-form').replaceChildren();
+      $('ai-preview').replaceChildren();
       baseDocument = structuredClone(spec.document);
       dirty = false;
       etag = response.headers.get('etag');
@@ -886,6 +1005,7 @@
       $('versions').disabled=false;
       $('architecture-panel').inert=false;
       draw();
+      loadAiTools().catch(()=>{});
       $('capture').disabled = !!old;
       $('differences').replaceChildren();
       $('graph').hidden = true;
@@ -966,6 +1086,7 @@
     base = projectBase() + '/specifications';
     $('back').href = projectUrl();
     $('architecture').textContent = tr('Architecture history','История архитектуры');
+    $('ai-heading').textContent = tr('AI skills','Навыки AI');
     $('specification-tab').textContent = tr('Specification','Спецификация');
     $('contracts-tab').textContent = tr('Contracts','Контракты');
     $('changes-tab').textContent = tr('Changes','Изменения');

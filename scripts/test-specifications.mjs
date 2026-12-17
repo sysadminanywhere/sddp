@@ -49,8 +49,9 @@ try {
   assert.deepEqual(await (await fetch(other+'/search?q=RFC-204')).json(),[]);
   assert.equal((await save({...doc,blocks:[doc.blocks[0],doc.blocks[0]]},current.headers.get('etag'))).status,400);
   assert.equal((await (await fetch(url+'/revisions')).json()).length,2);
+  let rfcRevision = 2;
   const capture = async () => {
-    const r = await fetch(url+'/change-sets?version=2',{method:'POST'});
+    const r = await fetch(url+'/change-sets?version='+rfcRevision,{method:'POST'});
     assert.ok(r.ok,await r.clone().text());
     return r.json();
   };
@@ -91,6 +92,13 @@ try {
   const gatewayApi = await createApi('1',gateway.id);
   await post('/connections',{environment:'DEV',sourceServiceId:source.id,targetServiceId:gateway.id,
     targetApiId:gatewayApi.id,transportType:'REST',connectionSettings:{host:'gateway',port:8080,target_endpoint:'/events'}});
+  const anchorSet = await capture();
+  const currentRfc = await fetch(url);
+  const linkedRfc = (await currentRfc.json()).document;
+  const linkedBlock = randomUUID();
+  linkedRfc.blocks.push({id:linkedBlock,markdown:'/openapi '+anchorSet.id+' '+v2.id+' REQ-001'});
+  assert.equal((await save(linkedRfc,currentRfc.headers.get('etag'))).status,200);
+  rfcRevision++;
   const set = await capture();
   const before = await post('/snapshot',{});
   const operation = {connectionId:edge.id,rebind:{expectedTargetApiId:v1.id,targetApiId:v2.id}};
@@ -133,6 +141,18 @@ try {
   const freshChecks = await checks();
   assert.equal(freshChecks[0].status,'PASSED');
   assert.ok(freshChecks.some(item=>item.code==='TYPE_DOMAIN' && item.source==='/request/properties/amount/type'));
+  const healthResponse = await fetch(project+resource+'/health?environment=DEV&revision='+rfcRevision);
+  assert.ok(healthResponse.ok,await healthResponse.clone().text());
+  const health = await healthResponse.json();
+  assert.match(health.candidate,/^[a-f0-9]{64}$/);
+  assert.ok(health.findings.some(item=>item.finding.code==='TYPE_DOMAIN' &&
+    item.graphObject===target.id && item.blocks.includes(linkedBlock)));
+  const ai = await (await fetch(base+'/ai-skills')).json();
+  assert.ok(ai.skills.some(item=>item.key==='draft-openapi' && item.version===1));
+  if (ai.provider.mode==='DISABLED') {
+    assert.equal((await fetch(url+'/ai-proposals',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({block:linkedBlock,revision:rfcRevision,skill:'draft-openapi',version:1,allowRemote:false})})).status,409);
+  }
   const impact = await (await fetch(project+resource+'/impact')).json();
   assert.ok(impact.some(item=>item.connection===edge.id && item.consumer==='Orders' && item.environment==='DEV'));
   assert.ok(impact.some(item=>item.connection===upstreamEdge.id && item.consumer==='Gateway' && item.dependency==='INDIRECT'));
