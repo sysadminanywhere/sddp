@@ -47,6 +47,28 @@ const {chromium} = require('playwright');
     const requirement = page.getByText('REQ-001 → Contract',{exact:false});
     await requirement.getByRole('link',{name:'Open task'}).waitFor();
     await requirement.getByRole('link',{name:'MR for this plan'}).waitFor();
+    const delivery='/api/v1/projects/'+project+seed.delivery;
+    const state=await (await page.request.get(delivery)).json();
+    const git=state.actions.find(action=>action.kind==='GITLAB');
+    const reports=delivery+'/plans/'+state.plan.id;
+    const session=await (await page.request.get('/session')).json();
+    const headers={[session.header]:session.csrf};
+    const ci={runId:'browser-ci',sha:git.source_sha,candidate:state.plan.payload.candidate,testsPassed:true,
+      openapi:state.plan.payload.files.find(file=>file.path==='openapi.yaml').content,
+      checks:[{name:'Payment contract test',requirement:'REQ-001',passed:true,url:git.external_url+'#payment-test'}]};
+    const reported=await page.request.post(reports+'/ci',{data:ci,headers});
+    assert.ok(reported.ok(),await reported.text());
+    const release=await page.request.post(reports+'/releases',{headers,data:{
+      runId:ci.runId,sha:ci.sha,candidate:ci.candidate,version:'v1.0.0',releaseUrl:git.external_url+'#release',
+      deploymentId:'browser-deploy',environment:'DEV',status:'SUCCEEDED',deploymentUrl:git.external_url+'#deploy'
+    }});
+    assert.ok(release.ok(),await release.text());
+    await page.reload();
+    await page.getByRole('tab',{name:'Reviews'}).click();
+    await page.getByRole('combobox',{name:'Review'}).selectOption(seed.review);
+    await page.getByText('Requirement traceability',{exact:true}).click();
+    await page.getByRole('link',{name:'v1.0.0',exact:true}).waitFor();
+    await page.getByRole('link',{name:'DEV · SUCCEEDED',exact:true}).waitFor();
     const pack = page.getByRole('link',{name:'Download development package'});
     const url = await pack.getAttribute('href');
     const first = await page.request.get(url);

@@ -116,6 +116,14 @@ CI can submit a built contract with `node scripts/report-rfc-ci.mjs build/openap
 
 Pass an optional second file containing a JSON array of test records with `name`, `requirement`, `passed` and `url`. Use a requirement from the confirmed delivery and an HTTPS test or artifact link on the delivery GitLab. The requirement trace shows each reported test with its CI run and result.
 
+Post release and deployment evidence to `/delivery/plans/{plan}/releases` with the same project `verify-ci` permission. Send `runId`, `sha`, `candidate`, `version`, `releaseUrl`, `deploymentId`, `environment`, `status` and `deploymentUrl`. The run must have passing tests and a matching contract for the published SHA. The environment must exist in the project. Use `SUCCEEDED`, `FAILED` or `ROLLED_BACK` and a separate receipt ID for each distinct outcome. The requirement trace links only requirements with passing evidence for that run.
+
+Development packages include separate acceptance criteria, Mermaid diagrams, mapping rules and examples when present. Fence examples as `example-json` or `example-yaml`. Export blocks recognized credential literals, including common tokens and private keys.
+
+Export RFC history using `GET /api/v1/projects/{projectId}/specifications/{specification}/archive`. Submit the JSON to `POST /api/v1/projects/{destinationId}/specifications/archive` to import the revisions into a new local RFC. The response includes the source-to-destination ID mapping and historical review provenance. Original architecture references become reference text until they can be rebound to destination objects.
+
+For a restore rehearsal, use `pg_dump -Fc` and `pg_restore --exit-on-error` against a separate PostgreSQL database. Start the restored instance with the delivery URLs and tokens unset. Review records, receipts and the delivery queue remain available for inspection.
+
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.

@@ -24,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.sddp.platform.config.ProjectAccessPolicy;
 import ru.sddp.platform.service.DeliveryOpenApiMerge;
 import ru.sddp.platform.service.RfcDeliveryAdapters;
+import ru.sddp.platform.service.RfcPackageContent;
 import tools.jackson.databind.*;
 
 @RestController
@@ -41,6 +42,13 @@ public class RfcDeliveryController {
         @Pattern(regexp="[a-f0-9]{64}") @NotNull String candidate,
         @NotNull Boolean testsPassed,@Size(max=262144) String openapi,
         @Size(max=50) List<@NotNull @Valid CiCheck> checks) {}
+    public enum DeploymentStatus { SUCCEEDED, FAILED, ROLLED_BACK }
+    public record Release(@NotBlank @Size(max=120) String runId,
+        @NotNull @Pattern(regexp="(?:[a-f0-9]{40}|[a-f0-9]{64})") String sha,
+        @NotNull @Pattern(regexp="[a-f0-9]{64}") String candidate,
+        @NotBlank @Size(max=120) String version,@NotBlank @Size(max=500) String releaseUrl,
+        @NotBlank @Size(max=120) String deploymentId,@NotBlank @Size(max=50) String environment,
+        @NotNull DeploymentStatus status,@NotBlank @Size(max=500) String deploymentUrl) {}
     private record Claim(String kind,String marker,JsonNode payload,boolean reconcileOnly,boolean resumeAfterCommit,int attempt) {}
 
     private final JdbcTemplate db;
@@ -89,8 +97,58 @@ public class RfcDeliveryController {
                     run.put("result",json.readTree((String)run.get("result")));
                     return run;
                 }).toList());
+            result.put("releases",db.queryForList("""
+                select payload::text from rfc_release_evidence where plan_id=?
+                order by reported_at desc,deployment_id limit 50
+                """,String.class,row.get("id")).stream().map(json::readTree).toList());
         }
         return result;
+    }
+
+    @PostMapping("/plans/{plan}/releases")
+    public JsonNode reportRelease(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
+                                 @Valid @RequestBody Release report,Authentication auth) {
+        if (!permissions.hasPermission(auth,projectId.toString(),"verify-ci"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"CI verification permission required");
+        var stored=plan(projectId,review,plan,false);
+        var payload=json.readTree((String)stored.get("payload"));
+        if (stored.get("confirmed_at")==null || !report.candidate().equals(payload.path("candidate").asText()))
+            throw conflict("Release candidate differs from the confirmed delivery");
+        var gitlab=URI.create(payload.path("destination").path("gitlab").asText());
+        if (!gitlabLink(gitlab,report.releaseUrl()) || !gitlabLink(gitlab,report.deploymentUrl()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Release and deployment links must use the delivery GitLab");
+        var runs=db.queryForList("""
+            select c.result::text from rfc_delivery_ci c join rfc_delivery_actions a on a.plan_id=c.plan_id
+              and a.kind='GITLAB' and a.status='SUCCEEDED' and a.source_sha=c.source_sha
+            where c.plan_id=? and c.run_id=? and c.source_sha=?
+            """,String.class,plan,report.runId(),report.sha());
+        if (runs.isEmpty()) throw conflict("Release requires CI evidence for the published source SHA");
+        var ci=json.readTree(runs.getFirst());
+        if (!"PASSED".equals(ci.path("tests").asText()) || !"MATCH".equals(ci.path("contract").asText()))
+            throw conflict("Release requires passing tests and a matching OpenAPI contract");
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from project_environments where project_id=? and code=?)
+            """,Boolean.class,projectId,report.environment())))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Deployment environment is not registered in the project");
+        var requirements=new TreeSet<String>();
+        var failed=new HashSet<String>();
+        for (var check : ci.path("checks")) {
+            String requirement=check.path("requirement").asText();
+            if (check.path("passed").asBoolean()) requirements.add(requirement);
+            else failed.add(requirement);
+        }
+        requirements.removeAll(failed);
+        var evidence=(tools.jackson.databind.node.ObjectNode)json.valueToTree(report);
+        evidence.set("requirements",json.valueToTree(requirements));
+        db.update("""
+            insert into rfc_release_evidence(plan_id,run_id,deployment_id,payload)
+            values (?,?,?,cast(? as jsonb)) on conflict do nothing
+            """,plan,report.runId(),report.deploymentId(),json.writeValueAsString(evidence));
+        var saved=json.readTree(db.queryForObject("""
+            select payload::text from rfc_release_evidence where plan_id=? and deployment_id=?
+            """,String.class,plan,report.deploymentId()));
+        if (!saved.equals(evidence)) throw conflict("Deployment receipt already contains different evidence");
+        return saved;
     }
 
     @PostMapping("/plans/{plan}/ci")
@@ -215,7 +273,20 @@ public class RfcDeliveryController {
         files.put("tasks.json",json.writeValueAsString(payload.path("tasks")));
         for (var file : payload.path("files"))
             if ("openapi.yaml".equals(file.path("path").asText())) files.put("openapi.yaml",file.path("content").asText());
-        var manifest=json.createObjectNode().put("schemaVersion",1).put("review",review.toString())
+        RfcPackageContent.extract(files.get("rfc.md"),files);
+        var mappings=json.createObjectNode();
+        for (var row : db.queryForList("""
+            select o.object_id,(o.payload->'mappingRules')::text as rules from change_operations o
+            join rfc_reviews r on r.project_id=o.project_id and r.change_set_id=o.change_set_id
+            where r.project_id=? and r.id=? and o.operation in ('ADD_CONNECTION','UPDATE_MAPPING')
+            and jsonb_typeof(o.payload->'mappingRules')='object' order by o.object_id
+            """,projectId,review))
+            mappings.set(row.get("object_id").toString(),json.readTree((String)row.get("rules")));
+        if (!mappings.isEmpty()) files.put("mappings.json",mappings.toPrettyString());
+        for (var entry : files.entrySet())
+            if (RfcPackageContent.containsSecret(entry.getValue()))
+                throw conflict("Possible credential in "+entry.getKey()+". Review the approved source before export.");
+        var manifest=json.createObjectNode().put("schemaVersion",2).put("review",review.toString())
             .put("revision",preview.revision()).put("candidate",preview.candidate())
             .put("planDigest",(String)stored.get("digest"));
         var checksums=manifest.putObject("sha256");

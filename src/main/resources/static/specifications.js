@@ -324,6 +324,16 @@
           test.textContent=check.name+' · '+(check.passed ? 'PASSED' : 'FAILED')+' · CI '+ci.run_id;
           row.append(' · ',test);
         }
+        for (const release of data.releases ?? []) {
+          if (!release.requirements.includes(requirement)) continue;
+          const version=document.createElement('a');
+          version.href=release.releaseUrl;
+          version.textContent=release.version;
+          const deployment=document.createElement('a');
+          deployment.href=release.deploymentUrl;
+          deployment.textContent=release.environment+' · '+release.status;
+          row.append(' · ',version,' → ',deployment);
+        }
         list.append(row);
       }
       if (matrix.unexplainedOperations.length) {

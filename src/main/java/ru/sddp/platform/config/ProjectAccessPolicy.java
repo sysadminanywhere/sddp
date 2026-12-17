@@ -25,7 +25,7 @@ public class ProjectAccessPolicy {
             permission = "specifications".equals(resource) && (parts.length < 8 || !"change-sets".equals(parts[7]))
                 ? "edit" : "design";
             if ("rfc-reviews".equals(resource) && parts.length>=8 && "delivery".equals(parts[7]))
-                permission=parts.length==11 && "ci".equals(parts[10]) ? "verify-ci" : "publish";
+                permission=parts.length==11 && List.of("ci","releases").contains(parts[10]) ? "verify-ci" : "publish";
         }
         return hasPermission(authentication,parts[4],permission);
     }
