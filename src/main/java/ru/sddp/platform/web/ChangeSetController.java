@@ -66,6 +66,10 @@ public class ChangeSetController {
             where p.id=? and s.id=? and s.version=? for update of p,s
             """,UUID.class,projectId,specId,version);
         if (locked.isEmpty()) throw new ResourceNotFoundException("Current specification revision not found");
+        return captureRevision(projectId,specId,version);
+    }
+
+    Map<String,Object> captureRevision(UUID projectId,UUID specId,long version) {
         return db.queryForMap("""
             with model as materialized (select sddp_architecture(?) as data),
             baseline as (

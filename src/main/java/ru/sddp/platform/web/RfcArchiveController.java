@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
@@ -34,20 +35,24 @@ import tools.jackson.databind.node.ObjectNode;
 @RequestMapping("/api/v1/projects/{projectId}/specifications")
 @ConditionalOnProperty(name="sddp.specifications.enabled",havingValue="true")
 public class RfcArchiveController {
+    private static final java.util.regex.Pattern ARCHITECTURE=java.util.regex.Pattern.compile(
+        "/(service|openapi|architecture|mapping)\\s+([0-9a-fA-F-]{36})\\s+([0-9a-fA-F-]{36})\\s+([A-Za-z0-9][A-Za-z0-9._-]{0,79})");
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final Validator validator;
+    private final ChangeSetController changeSets;
 
     public record Revision(@Min(1) long version,@NotNull @Size(max=2097152) String document,
                            @NotNull @Pattern(regexp="[a-f0-9]{64}") String sha256) {}
     public record Archive(@Min(1) @Max(1) int schemaVersion,@NotNull UUID sourceProject,@NotNull UUID sourceSpecification,
                           @NotNull JsonNode metadata,@NotEmpty @Size(max=200) List<@NotNull @Valid Revision> revisions,
-                          @NotNull JsonNode reviewHistory) {}
+                          @NotNull JsonNode reviewHistory,@Size(max=2000) Map<UUID,@NotNull UUID> architectureIds) {}
 
-    public RfcArchiveController(JdbcTemplate db,ObjectMapper json,Validator validator) {
+    public RfcArchiveController(JdbcTemplate db,ObjectMapper json,Validator validator,ChangeSetController changeSets) {
         this.db=db;
         this.json=json;
         this.validator=validator;
+        this.changeSets=changeSets;
     }
 
     @GetMapping("/{specification}/archive")
@@ -88,7 +93,7 @@ public class RfcArchiveController {
             || !archive.reviewHistory().isArray() || archive.reviewHistory().size()>500
             || archive.revisions().stream().mapToLong(revision->revision.document().length()).sum()>8_000_000L)
             throw invalid("Invalid RFC archive metadata");
-        var documents=new ArrayList<String>();
+        var documents=new ArrayList<SpecificationController.Document>();
         long version=0;
         for (var revision : archive.revisions()) {
             if (revision.version()!=++version || !revision.sha256().equals(checksum(revision.document())))
@@ -106,26 +111,68 @@ public class RfcArchiveController {
                 || !entry.path("status").asText().matches("IN_REVIEW|APPROVED|REJECTED"))
                 throw invalid("Invalid historical review reference");
         }
-        if (!Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from projects where id=?)",Boolean.class,projectId)))
+        if (db.queryForList("select id from projects where id=? for update",UUID.class,projectId).isEmpty())
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Destination project not found");
         UUID id=UUID.randomUUID();
         var provenance=json.createObjectNode().put("sourceProject",archive.sourceProject().toString())
             .put("sourceSpecification",archive.sourceSpecification().toString());
         provenance.set("reviewHistory",checkedHistory);
+        Map<UUID,UUID> architectureIds=archive.architectureIds()==null ? Map.of() : archive.architectureIds();
+        provenance.set("architectureIds",json.valueToTree(architectureIds));
+        var destinationModel=architectureIds.isEmpty() ? json.createObjectNode()
+            : json.readTree(db.queryForObject("select sddp_architecture(?)::text",String.class,projectId));
+        var used=new HashSet<UUID>();
+        var baselines=new LinkedHashMap<Long,UUID>();
         db.update("""
             insert into specifications(id,project_id,title,template_version,version,import_provenance)
             values (?,?,?,?,?,cast(? as jsonb))
             """,id,projectId,title,template,version,json.writeValueAsString(provenance));
-        for (int i=0;i<documents.size();i++)
+        for (int i=0;i<documents.size();i++) {
+            long revision=i+1L;
+            var document=documents.get(i);
             db.update("""
                 insert into spec_revisions(project_id,spec_id,version,author,document)
                 values (?,?,?,?,cast(? as jsonb))
-                """,projectId,id,i+1,user==null ? "archive-import" : user.getName(),documents.get(i));
+                """,projectId,id,revision,user==null ? "archive-import" : user.getName(),json.writeValueAsString(document));
+            UUID baseline=null;
+            var blocks=new ArrayList<SpecificationController.Block>();
+            for (var block : document.blocks()) {
+                var match=ARCHITECTURE.matcher(block.markdown().strip());
+                if (!match.matches()) {
+                    blocks.add(block);
+                    continue;
+                }
+                UUID source=parseId(match.group(3));
+                UUID destination=architectureIds.get(source);
+                String markdown="> Source architecture reference: "+block.markdown().strip();
+                if (destination!=null) {
+                    String collection=switch (match.group(1)) {
+                        case "service" -> "services";
+                        case "openapi" -> "apis";
+                        default -> "connections";
+                    };
+                    var target=destinationModel.path(collection).path(destination.toString());
+                    if (target.isMissingNode() || ("mapping".equals(match.group(1)) && !target.path("mapping_rules").isObject()))
+                        throw invalid("Architecture target is missing or has the wrong type in the destination project");
+                    if (baseline==null) {
+                        baseline=(UUID)changeSets.captureRevision(projectId,id,revision).get("id");
+                        baselines.put(revision,baseline);
+                    }
+                    used.add(source);
+                    markdown="/"+match.group(1)+" "+baseline+" "+destination+" "+match.group(4);
+                }
+                blocks.add(new SpecificationController.Block(block.id(),markdown));
+            }
+            if (!blocks.equals(document.blocks())) db.update("""
+                update spec_revisions set document=cast(? as jsonb) where project_id=? and spec_id=? and version=?
+                """,json.writeValueAsString(new SpecificationController.Document(1,blocks,List.of())),projectId,id,revision);
+        }
+        if (used.size()!=architectureIds.size()) throw invalid("Architecture mapping contains unused source IDs");
         return Map.of("id",id,"version",version,"provenance",provenance,
-            "specificationIds",Map.of(archive.sourceSpecification(),id));
+            "specificationIds",Map.of(archive.sourceSpecification(),id),"architectureBaselines",baselines);
     }
 
-    private String portableDocument(String source) {
+    private SpecificationController.Document portableDocument(String source) {
         SpecificationController.Document document;
         try {
             document=json.readValue(source,SpecificationController.Document.class);
@@ -134,16 +181,19 @@ public class RfcArchiveController {
         }
         if (document==null || !validator.validate(document).isEmpty()) throw invalid("Invalid archived RFC document");
         var seen=new HashSet<UUID>();
-        var blocks=new ArrayList<SpecificationController.Block>();
         for (var block : document.blocks()) {
             if (!seen.add(block.id()) || RfcPackageContent.containsSecret(block.markdown()))
                 throw invalid("Duplicate block ID or possible credential in archived RFC");
-            String markdown=block.markdown();
-            if (markdown.strip().matches("/(?:service|openapi|architecture|mapping)\\s+\\S+\\s+\\S+\\s+\\S+"))
-                markdown="> Source architecture reference: "+markdown.strip();
-            blocks.add(new SpecificationController.Block(block.id(),markdown));
         }
-        return json.writeValueAsString(new SpecificationController.Document(1,blocks,List.of()));
+        return new SpecificationController.Document(1,document.blocks(),List.of());
+    }
+
+    private static UUID parseId(String text) {
+        try {
+            return UUID.fromString(text);
+        } catch (IllegalArgumentException ex) {
+            throw invalid("Invalid architecture object ID");
+        }
     }
 
     private static ResponseStatusException invalid(String message) {

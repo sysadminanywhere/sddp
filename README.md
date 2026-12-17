@@ -120,7 +120,7 @@ Post release and deployment evidence to `/delivery/plans/{plan}/releases` with t
 
 Development packages include separate acceptance criteria, Mermaid diagrams, mapping rules and examples when present. Fence examples as `example-json` or `example-yaml`. Export blocks recognized credential literals, including common tokens and private keys.
 
-Export RFC history using `GET /api/v1/projects/{projectId}/specifications/{specification}/archive`. Submit the JSON to `POST /api/v1/projects/{destinationId}/specifications/archive` to import the revisions into a new local RFC. The response includes the source-to-destination ID mapping and historical review provenance. Original architecture references become reference text until they can be rebound to destination objects.
+Export RFC history using `GET /api/v1/projects/{projectId}/specifications/{specification}/archive`. Submit the JSON to `POST /api/v1/projects/{destinationId}/specifications/archive` to import the revisions into a new local RFC. Add an optional `architectureIds` object mapping source UUIDs to corresponding destination UUIDs. The response includes the new specification ID, per-revision architecture baselines and historical review provenance. References omitted from the mapping are kept as source notes.
 
 For a restore rehearsal, use `pg_dump -Fc` and `pg_restore --exit-on-error` against a separate PostgreSQL database. Start the restored instance with the delivery URLs and tokens unset. Review records, receipts and the delivery queue remain available for inspection.
 

@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
 const port = Number(process.env.SDDP_TEST_IDP_PORT || 18745);
 const app = 'http://127.0.0.1:18746';
-const issuer = 'http://127.0.0.1:'+port;
+const issuer = process.env.SDDP_TEST_IDP_ISSUER || 'http://127.0.0.1:'+port;
 const { privateKey, publicKey } = generateKeyPairSync('rsa',{modulusLength:2048});
 const jwk = {...publicKey.export({format:'jwk'}),kid:'fixture',alg:'RS256',use:'sig'};
 const codes = new Map();
@@ -56,4 +56,4 @@ createServer(async (req,res)=>{
     })});
   }
   json({error:'not_found'},404);
-}).listen(port,'127.0.0.1');
+}).listen(port,process.env.SDDP_TEST_IDP_BIND || '127.0.0.1');

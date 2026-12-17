@@ -1,5 +1,13 @@
 # Isolated Docker installation
 
+## Transfer RFC history and rehearse rollback
+
+Transfer the topology snapshot first, then export and import the separate RFC archive through the API. Supply the source-to-destination architecture UUID mapping as `architectureIds`. The resulting RFC opens mapped links against destination baselines. Historical reviews remain visible in the import provenance.
+
+Before upgrading, keep the exact predecessor image and create a PostgreSQL custom-format backup. Restore the backup into a separate database with `pg_restore --exit-on-error`, then point the predecessor image at that database for a rollback rehearsal. Keep the upgraded database available separately so changes made after the backup can be inspected. For a recovery test with the upgraded image, restore the upgraded backup into another database and leave the delivery endpoints and tokens unset.
+
+The E11 rehearsal used an internal Docker network with preloaded images. It upgraded the published V8 database to V27, compiled generated REST and Kafka clients with networking disabled, ran both round trips inside the internal network, and reopened the approved source RFC and imported live links from a restored V27 backup. The predecessor could read topology on a copy of V27. The rollback rehearsal paired that image with the original V8 backup.
+
 ## Prepare the kit
 
 On a host with access to the approved registries, build or pull the application image. Build the Maven builder from the same SDDP revision so its populated repository matches the versions used in generated artifact POMs.

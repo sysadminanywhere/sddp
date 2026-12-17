@@ -2,6 +2,12 @@
 
 > Complete technical documentation for operators and integrators.
 
+### RFC archive transfer
+
+`GET /api/v1/projects/{projectId}/specifications/{id}/archive` exports RFC revisions, SHA-256 checksums and review provenance. For `POST /api/v1/projects/{destinationId}/specifications/archive`, pass that archive and optionally add `architectureIds` at the top level, with each source object UUID as a key and the existing destination object UUID as its value.
+
+The importer resolves services, API versions, connections and mapping rules against the destination topology. It captures a local baseline for each revision with mapped references and returns its change-set UUID in `architectureBaselines`. A target from another project, a target of the wrong kind or an unused source UUID aborts the transaction. Unmapped references become Markdown source notes. Original approval history is retained as provenance. Destination review and publication follow the local approval workflow. Topology Snapshot v1 continues to use its existing API and format.
+
 ---
 
 ## Table of Contents
