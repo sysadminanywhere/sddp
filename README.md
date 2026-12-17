@@ -76,7 +76,7 @@ Authentication is disabled by default. For remote browser access, put the applic
 
 ## Experimental specification editor
 
-Set `SDDP_SPECIFICATIONS_ENABLED=true` before starting the server. Open a project and select **Specifications**. Choose Feature RFC, ADR, Integration Specification or Change Request. Markdown blocks autosave to PostgreSQL. Select a previous revision to compare changed blocks with the latest revision. Export local edits before reloading after a conflict.
+Open a project and select **Specifications**. Choose Feature RFC, ADR, Integration Specification or Change Request. Markdown blocks autosave to PostgreSQL. Select a previous revision to compare changed blocks with the latest revision. Export local edits before reloading after a conflict.
 
 Use **Rich view** for visual editing. Switching views preserves the original Markdown until edited. HTML stays in plain text and Mermaid stays in fenced code blocks. Under **Architecture history**, capture a baseline for the saved revision and compare it with the current project. This comparison does not apply changes.
 
@@ -94,13 +94,13 @@ For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OI
 
 Administrators can revoke browser sessions for the configured issuer with `POST /api/v1/browser-sessions/revoke` and a JSON `subject` matching the ID token's `sub`. Open RFC editors detect revocation on their next request and keep unsaved text available for export. The editor checks for saved revisions every 1.5 seconds and shows a merge option after concurrent edits to independent blocks.
 
-Set `SDDP_COLLABORATION_ENABLED=true` to enable **Join live draft** for editable RFCs on a single application instance. This mode uses Yjs and WebSocket for Markdown blocks and journals updates in PostgreSQL. **Save live revision** checkpoints the journal into RFC history and closes the old room. Reload to reconnect to a draft or to join the room for the new revision. Enable the same flag when running the OIDC browser fixture to exercise simultaneous edits inside one block.
+Select **Join live draft** in an editable RFC to collaborate on a single application instance. This mode uses Yjs and WebSocket for Markdown blocks and journals updates in PostgreSQL. **Save live revision** checkpoints the journal into RFC history and closes the old room. Reload to reconnect to a draft or to join the room for the new revision.
 
 The local browser acceptance fixture uses `node scripts/oidc-test-provider.mjs` on port 18745 and SDDP on port 18746 with issuer `http://127.0.0.1:18745`, client ID `sddp-test`, and client secret `fixture`. Enable OIDC, browser sign-in and specifications on a disposable database, then run `node scripts/playwright-oidc-collaboration.cjs` with Playwright installed.
 
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
 
-The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.
+Documents belong to the project and are deleted with it. Snapshot v1 transfers topology. Use a database backup to preserve RFC revision history.
 
 To test against a disposable local instance, set `SDDP_TEST_ORIGIN` to its origin, then run `node scripts/test-specifications.mjs` and `node scripts/playwright-specifications.cjs` (requires Playwright and Chromium).
 

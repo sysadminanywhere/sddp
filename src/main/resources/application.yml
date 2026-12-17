@@ -32,7 +32,8 @@ sddp:
     model: ${SDDP_AI_MODEL:}
     token: ${SDDP_AI_TOKEN:}
   specifications:
-    collaboration-enabled: ${SDDP_COLLABORATION_ENABLED:false}
+    enabled: true
+    collaboration-enabled: true
   audit:
     retention-days: ${SDDP_AUDIT_RETENTION_DAYS:90}
   security:

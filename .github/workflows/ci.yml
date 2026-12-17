@@ -93,7 +93,6 @@ jobs:
 
       - name: Verify RFC revisions and architecture proposals
         env:
-          SDDP_SPECIFICATIONS_ENABLED: "true"
           SDDP_TEST_ORIGIN: http://127.0.0.1:18741
         run: |
           java -jar target/*.jar --server.address=127.0.0.1 --server.port=18741 &

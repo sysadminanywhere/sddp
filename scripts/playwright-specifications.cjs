@@ -190,6 +190,8 @@ const assert = require('node:assert/strict');
     const merged = (await (await page.request.get(rfc)).json()).document;
     assert.equal(merged.blocks[0].markdown,'Local edit');
     assert.match(merged.blocks[1].markdown,/Remote edit/);
+    await page.getByRole('button',{name:'Join live draft'}).click();
+    await page.getByText('Live draft connected',{exact:true}).waitFor();
     console.log('Feature RFC browser flow passed');
   } finally {
     if (project) await page.request.delete(api+'/'+project);

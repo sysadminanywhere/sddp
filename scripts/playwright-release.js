@@ -15,6 +15,7 @@ async page => {
   };
 
   const projectName = 'browser-project-' + Date.now();
+  await page.evaluate(() => new Promise(resolve => window.SDDP.onReady(resolve)));
   await page.getByRole('textbox', { name: 'System name' }).fill(projectName);
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/projects' && response.request().method() === 'POST'
@@ -67,7 +68,7 @@ async page => {
 
   const positionSaves = [source, target].map(service => page.waitForResponse(response =>
     new URL(response.url()).pathname === base + '/services/' + service.id + '/position' && response.request().method() === 'PATCH'
-  ).then(receiveJson));
+  ).then(receiveJson).then(position => ({ id: service.id, ...position })));
   await page.getByRole('button', { name: 'Auto-layout' }).click();
   const savedServices = await Promise.all(positionSaves);
   const reloadPosition = page.waitForResponse(response =>
