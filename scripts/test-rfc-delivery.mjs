@@ -6,7 +6,8 @@ const project = process.env.SDDP_TEST_DELIVERY_PROJECT;
 assert.match(project, /^[0-9a-f-]{36}$/);
 const base = '/api/v1/projects/'+project;
 const origin = process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18760';
-const live = process.argv[2] === 'live';
+const gitlabOnly = process.argv[2] === 'gitlab-only';
+const live = process.argv[2] === 'live' || gitlabOnly;
 assert.match(origin, /^http:\/\/127\.0\.0\.1:(18746|18760)$/);
 async function token(subject, approval) {
   const params = new URLSearchParams({subject});
@@ -61,7 +62,8 @@ async function seed() {
 
 async function submit() {
   const {delivery,source,review} = await seed();
-  const tasks = ['Contract','Payment','Notification','Integration tests'].map((summary,index)=>({summary,requirement:'REQ-00'+(index+1)}));
+  const tasks = gitlabOnly ? [] : ['Contract','Payment','Notification','Integration tests']
+    .map((summary,index)=>({summary,requirement:'REQ-00'+(index+1)}));
   await api(delivery+'/plans',{tasks},await token('delivery-reader','read'),403);
   const draft = await api(delivery+'/plans',{tasks});
   const plan = delivery+'/plans/'+draft.plan.id;
@@ -73,11 +75,12 @@ async function submit() {
   await api(plan+'/actions/0/run',{},admin,409);
   await api(plan+'/confirm',{digest:'0'.repeat(64)},admin,409);
   const confirm = () => api(plan+'/confirm',{digest:draft.plan.digest});
-  assert.equal((await confirm()).actions.length,5);
-  assert.equal((await confirm()).actions.length,5);
+  const actionCount=tasks.length+1;
+  assert.equal((await confirm()).actions.length,actionCount);
+  assert.equal((await confirm()).actions.length,actionCount);
   const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
   if (live) {
-    for (const index of [0,1,2,3,4]) {
+    for (let index=0;index<actionCount;index++) {
       const action=await run(index);
       assert.equal(action.status,'SUCCEEDED',JSON.stringify(action));
     }
@@ -86,7 +89,7 @@ async function submit() {
     for (const index of [1,2]) assert.equal((await run(index)).status,'SUCCEEDED');
     assert.equal((await run(3)).status,'FAILED');
   }
-  return { delivery, plan, source, review, candidate:draft.plan.payload.candidate, contract:openapi.content };
+  return { delivery, plan, source, review, actionCount, candidate:draft.plan.payload.candidate, contract:openapi.content };
 }
 
 const checkpoint = process.env.SDDP_TEST_DELIVERY_CHECKPOINT;
@@ -99,16 +102,14 @@ if (process.argv[2] === 'prepare') {
   console.log('Restart the application before resuming the delivery test');
   process.exit(0);
 }
-const {delivery, plan, source, review, candidate, contract} = process.argv[2] === 'resume'
+const {delivery, plan, source, review, actionCount, candidate, contract} = process.argv[2] === 'resume'
   ? JSON.parse(readFileSync(checkpoint,'utf8')) : await submit();
 const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
 assert.equal((await run(0)).status,'SUCCEEDED');
-assert.equal((await run(3)).status,'SUCCEEDED');
-assert.equal((await run(4)).status,'SUCCEEDED');
-for (const index of [0,1,2,3,4]) assert.equal((await run(index)).status,'SUCCEEDED');
+for (let index=0;index<actionCount;index++) assert.equal((await run(index)).status,'SUCCEEDED');
 const trace = await api(delivery+'/trace');
-assert.equal(new Set(trace.map(row=>row.external_url)).size,5);
-assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,2);
+assert.equal(new Set(trace.map(row=>row.external_url)).size,actionCount);
+if (!gitlabOnly) assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,2);
 assert.ok(trace.every(row=>row.candidate_hash===candidate));
 const matrix = await api(delivery+'/matrix');
 assert.equal(matrix.candidate,candidate);
@@ -128,4 +129,11 @@ const drift = await api(plan+'/ci',{...built,runId:'mismatch',testsPassed:false,
 assert.equal(drift.result.tests,'FAILED');
 assert.deepEqual(drift.result.paths,['/paths/~1pay/post/requestBody/content/application~1json/schema/properties/amount/type']);
 assert.equal((await api(plan+'/ci',{...built,runId:'missing',openapi:null},ci)).result.contract,'MISSING');
+if (!gitlabOnly) {
+  const checks=[{name:'Payment contract test',requirement:'REQ-001',passed:true,
+    url:trace.find(row=>row.kind==='GITLAB').external_url+'#payment-test'}];
+  const linked=await api(plan+'/ci',{...built,runId:'linked-test',checks},ci);
+  assert.deepEqual(linked.result.checks,checks);
+  await api(plan+'/ci',{...built,runId:'outside-test',checks:[{...checks[0],url:'https://example.invalid/test'}]},ci,400);
+}
 console.log('Delivery confirmation, lost MR response, tracker retry, and revision trace passed');

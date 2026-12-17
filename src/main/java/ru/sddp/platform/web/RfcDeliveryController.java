@@ -2,6 +2,7 @@ package ru.sddp.platform.web;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
@@ -32,11 +33,15 @@ public class RfcDeliveryController {
     public record Task(@NotBlank @Size(max=150) String summary,@Size(max=80) String requirement) {}
     public record Draft(Boolean publishGitLab,@NotNull @Size(max=12) List<@NotNull @Valid Task> tasks) {}
     public record Confirmation(@Pattern(regexp="[a-f0-9]{64}") @NotNull String digest) {}
+    public record CiCheck(@NotBlank @Size(max=150) String name,
+        @NotNull @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,79}") String requirement,
+        @NotNull Boolean passed,@NotBlank @Size(max=500) String url) {}
     public record CiReport(@Pattern(regexp="[A-Za-z0-9._-]{1,120}") @NotNull String runId,
         @Pattern(regexp="(?:[a-f0-9]{40}|[a-f0-9]{64})") @NotNull String sha,
         @Pattern(regexp="[a-f0-9]{64}") @NotNull String candidate,
-        @NotNull Boolean testsPassed,@Size(max=262144) String openapi) {}
-    private record Claim(String kind,String marker,JsonNode payload,boolean reconcileOnly,int attempt) {}
+        @NotNull Boolean testsPassed,@Size(max=262144) String openapi,
+        @Size(max=50) List<@NotNull @Valid CiCheck> checks) {}
+    private record Claim(String kind,String marker,JsonNode payload,boolean reconcileOnly,boolean resumeAfterCommit,int attempt) {}
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -106,6 +111,15 @@ public class RfcDeliveryController {
         for (var file : payload.path("files"))
             if ("openapi.yaml".equals(file.path("path").asText())) approved=file.path("content").asText();
         var result=json.createObjectNode().put("tests",report.testsPassed() ? "PASSED" : "FAILED");
+        if (report.checks()!=null && !report.checks().isEmpty()) {
+            var linkedRequirements=(Map<?,?>)matrix(projectId,review).get("requirements");
+            var gitlab=URI.create(payload.path("destination").path("gitlab").asText());
+            for (var check : report.checks()) {
+                if (!linkedRequirements.containsKey(check.requirement()) || !gitlabLink(gitlab,check.url()))
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CI test link must use the delivery GitLab and a known requirement");
+            }
+            result.set("checks",json.valueToTree(report.checks()));
+        }
         if (approved==null || report.openapi()==null || report.openapi().isBlank()) {
             result.put("contract","MISSING");
         } else {
@@ -117,7 +131,9 @@ public class RfcDeliveryController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid build OpenAPI");
             }
         }
-        String digest=hash(json.writeValueAsString(report));
+        var evidence=(tools.jackson.databind.node.ObjectNode)json.valueToTree(report);
+        if (report.checks()==null) evidence.remove("checks");
+        String digest=hash(json.writeValueAsString(evidence));
         db.update("""
             insert into rfc_delivery_ci(plan_id,run_id,source_sha,payload_digest,result)
             values (?,?,?,?,cast(? as jsonb)) on conflict do nothing
@@ -126,6 +142,16 @@ public class RfcDeliveryController {
             String.class,plan,report.runId());
         if (!digest.equals(saved)) throw conflict("CI run already reports different evidence");
         return Map.of("runId",report.runId(),"sha",report.sha(),"result",result);
+    }
+
+    private static boolean gitlabLink(URI gitlab,String value) {
+        try {
+            var url=URI.create(value);
+            return "https".equals(url.getScheme()) && gitlab.getHost().equalsIgnoreCase(url.getHost())
+                && gitlab.getPort()==url.getPort() && url.getUserInfo()==null;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     @GetMapping("/trace")
@@ -300,7 +326,8 @@ public class RfcDeliveryController {
         Claim claim=tx.execute(status->claim(plan,number));
         if (claim!=null) {
             try {
-                var result="GITLAB".equals(claim.kind()) ? adapters.gitlab(payload,claim.marker(),claim.reconcileOnly())
+                var result="GITLAB".equals(claim.kind()) ? adapters.gitlab(payload,claim.marker(),claim.reconcileOnly(),
+                    claim.resumeAfterCommit(),()->recordMergeRequestAttempt(plan,number,claim))
                     : adapters.youtrack(claim.payload(),claim.marker(),claim.reconcileOnly());
                 finish(plan,number,claim,result.found() ? "SUCCEEDED" : "UNKNOWN",result.url(),result.sourceSha(),
                     result.found() ? null : "No exact external marker found. Verify in the destination before retrying.");
@@ -315,8 +342,8 @@ public class RfcDeliveryController {
 
     private Claim claim(UUID plan,int number) {
         var rows=db.queryForList("""
-            select kind,marker,payload::text as payload,status,attempts,
-                claimed_at < clock_timestamp()-interval '2 minutes' expired
+            select kind,marker,payload::text as payload,status,attempts,merge_request_attempted,
+                claimed_at < clock_timestamp()-interval '5 minutes' expired
             from rfc_delivery_actions where plan_id=? and action_no=? for update
             """,plan,number);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery action not found");
@@ -330,7 +357,15 @@ public class RfcDeliveryController {
             where plan_id=? and action_no=?
             """,attempt,plan,number);
         return new Claim((String)row.get("kind"),(String)row.get("marker"),json.readTree((String)row.get("payload")),
-            "UNKNOWN".equals(state) || "RUNNING".equals(state),attempt);
+            "UNKNOWN".equals(state) || "RUNNING".equals(state),!Boolean.TRUE.equals(row.get("merge_request_attempted")),attempt);
+    }
+
+    private void recordMergeRequestAttempt(UUID plan,int number,Claim claim) {
+        int updated=db.update("""
+            update rfc_delivery_actions set merge_request_attempted=true
+            where plan_id=? and action_no=? and attempts=? and status='RUNNING'
+            """,plan,number,claim.attempt());
+        if (updated!=1) throw conflict("Delivery action is no longer claimed");
     }
 
     private void finish(UUID plan,int number,Claim claim,String state,String url,String sourceSha,String diagnostic) {

@@ -57,7 +57,22 @@ const {chromium} = require('playwright');
     const download = page.waitForEvent('download');
     await pack.click();
     await (await download).saveAs(process.env.SDDP_TEST_DELIVERY_ZIP);
-    console.log('Browser delivery, discard, OpenAPI preview, retry, trace and deterministic ZIP passed');
+    const topology=await (await page.request.get('/api/v1/projects/'+project+'/topology?environment=DEV')).json();
+    const connection=topology.edges.find(edge=>edge.source===seed.source);
+    assert.ok(connection,'Expected the reviewed DEV connection');
+    await page.goto('/graph.html?projectId='+project+'&environment=DEV');
+    const edge=page.getByTestId('rf__edge-'+connection.id).locator('.react-flow__edge-interaction');
+    await edge.waitFor({state:'attached'});
+    const midpoint=await edge.evaluate(path=>{
+      const point=path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM());
+      return {x:point.x,y:point.y};
+    });
+    await page.mouse.click(midpoint.x,midpoint.y);
+    await page.locator('#selectedConnection a[href*="review='+seed.review+'"]').click();
+    const selectedReview=page.getByRole('combobox',{name:'Review'});
+    await selectedReview.waitFor();
+    assert.equal(await selectedReview.inputValue(),seed.review);
+    console.log('Browser delivery, OpenAPI preview, recovery, ZIP and graph-to-review navigation passed');
   } finally {
     await browser.close();
   }

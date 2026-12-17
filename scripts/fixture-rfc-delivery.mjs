@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const [cert, key] = process.argv.slice(2);
 const sha = 'a'.repeat(40);
+const dropCommit = process.env.SDDP_TEST_DROP_COMMIT === 'true';
 const originalOpenApi = 'openapi: 3.0.3\ninfo: {title: Billing, version: 1.0.0}\npaths:\n  /pay:\n    get:\n      summary: Existing operation\n      responses:\n        "200": {description: OK}\n';
 const issues = [];
 const branches = new Map();
@@ -46,6 +47,7 @@ const server = https.createServer({ cert: readFileSync(cert), key: readFileSync(
     commits++;
     const branch = {commit: {message: body.commit_message}};
     branches.set(body.branch,branch);
+    if (dropCommit) return request.socket.destroy();
     return send(branch, 201);
   }
   if (path.endsWith('/merge_requests')) {
@@ -53,7 +55,7 @@ const server = https.createServer({ cert: readFileSync(cert), key: readFileSync(
     const mr = {description: body.description, sha:'b'.repeat(40),
       web_url: 'https://localhost:18759/team/billing/-/merge_requests/'+mrAttempts};
     mergeRequests.set(body.source_branch,mr);
-    return request.socket.destroy();
+    return dropCommit ? send(mr,201) : request.socket.destroy();
   }
   if (path === '/api/issues') {
     issueAttempts++;

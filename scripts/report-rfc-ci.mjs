@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 
 const settings=process.env;
-const [contractPath]=process.argv.slice(2);
+const [contractPath,checksPath]=process.argv.slice(2);
 const url=new URL(settings.SDDP_CI_DELIVERY_URL);
 if (url.protocol!=='https:' || url.username || url.password || url.search || url.hash ||
     !/^\/api\/v1\/projects\/[a-f0-9-]+\/rfc-reviews\/[a-f0-9-]+\/delivery\/plans\/[a-f0-9-]+\/ci$/.test(url.pathname))
@@ -18,7 +18,8 @@ const response=await fetch(url,{
   method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
   headers:{Authorization:'Bearer '+settings.SDDP_CI_TOKEN,'Content-Type':'application/json'},
   body:JSON.stringify({runId,sha,candidate:settings.SDDP_CI_CANDIDATE,
-    testsPassed:settings.SDDP_CI_TESTS_PASSED==='true',openapi:contractPath ? await readFile(contractPath,'utf8') : null})
+    testsPassed:settings.SDDP_CI_TESTS_PASSED==='true',openapi:contractPath ? await readFile(contractPath,'utf8') : null,
+    checks:checksPath ? JSON.parse(await readFile(checksPath,'utf8')) : null})
 });
 if (!response.ok) throw new Error('SDDP rejected CI evidence: HTTP '+response.status);
 const {result}=await response.json();

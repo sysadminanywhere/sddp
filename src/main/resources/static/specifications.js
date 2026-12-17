@@ -317,6 +317,13 @@
           : tr('No reviewed architecture reference','Нет архитектурной ссылки в утверждённой редакции'));
         if (!trace.some(entry=>entry.requirement===requirement))
           row.append(' · '+tr('No delivery task','Нет задачи поставки'));
+        for (const ci of data.ci ?? []) for (const check of ci.result.checks ?? []) {
+          if (check.requirement!==requirement || !check.url.startsWith('https://')) continue;
+          const test=document.createElement('a');
+          test.href=check.url;
+          test.textContent=check.name+' · '+(check.passed ? 'PASSED' : 'FAILED')+' · CI '+ci.run_id;
+          row.append(' · ',test);
+        }
         list.append(row);
       }
       if (matrix.unexplainedOperations.length) {

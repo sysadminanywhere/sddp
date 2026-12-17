@@ -108,7 +108,13 @@ The delivery acceptance fixture runs with a disposable project, the OIDC fixture
 
 For browser acceptance, start a fresh HTTPS fixture and SDDP with browser OIDC on port 18746 as described below. Set `SDDP_TEST_ORIGIN=http://127.0.0.1:18746` and `SDDP_TEST_DELIVERY_ZIP` to the export path. Run `node scripts/test-rfc-delivery.mjs browser-seed` followed by `node scripts/playwright-rfc-delivery.cjs` with Playwright installed.
 
+Set `SDDP_TEST_DROP_COMMIT=true` on the HTTPS fixture to exercise a lost commit response. The next run can finish the merge request after finding the branch and confirming that its original attempt had reached only the commit. If the merge request itself may already have been submitted, the next run searches for it.
+
+For disposable GitLab and YouTrack instances, point the app at their HTTPS URLs and trust their CA in the app JVM. Seed the target GitLab branch with an OpenAPI 3 `openapi.yaml` that has no `POST /pay` operation. Run `node scripts/test-rfc-delivery.mjs live` to create the MR and four tracker issues, or use `gitlab-only` to exercise just the GitLab write.
+
 CI can submit a built contract with `node scripts/report-rfc-ci.mjs build/openapi.yaml`. Set `SDDP_CI_DELIVERY_URL` to the HTTPS URL ending in `/delivery/plans/{plan}/ci`, `SDDP_CI_CANDIDATE` to the candidate hash from the plan, and `SDDP_CI_TESTS_PASSED` from the test result. Supply an OIDC bearer token with the project `verify-ci` permission in `SDDP_CI_TOKEN`. The report uses the GitLab job ID and commit SHA (or the corresponding GitHub Actions values). The delivery view shows the test result, contract status and differing JSON Pointers. Only evidence for the recorded GitLab source commit and approved candidate is accepted.
+
+Pass an optional second file containing a JSON array of test records with `name`, `requirement`, `passed` and `url`. Use a requirement from the confirmed delivery and an HTTPS test or artifact link on the delivery GitLab. The requirement trace shows each reported test with its CI run and result.
 
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 

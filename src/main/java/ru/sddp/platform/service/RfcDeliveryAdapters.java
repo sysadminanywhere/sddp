@@ -65,7 +65,7 @@ public class RfcDeliveryAdapters {
         return new Destination(gitlab,repository,branch,head,youtrack,issueProject);
     }
 
-    public Outcome gitlab(JsonNode plan,String marker,boolean reconcileOnly) {
+    public Outcome gitlab(JsonNode plan,String marker,boolean reconcileOnly,boolean resumeAfterCommit,Runnable beforeMergeRequest) {
         String source="sddp/"+marker;
         String target=plan.path("destination").path("branch").asText();
         String sha=plan.path("destination").path("baseSha").asText();
@@ -76,7 +76,7 @@ public class RfcDeliveryAdapters {
         var current=gitGet("/repository/branches/"+encode(source),true);
         if (current!=null && !current.path("commit").path("message").asText().contains(marker))
             throw new RemoteFailure("GitLab branch exists with different content",false);
-        if (reconcileOnly) return new Outcome(null,false);
+        if (reconcileOnly && (!resumeAfterCommit || current==null)) return new Outcome(null,false);
         String currentBase=gitGet("/repository/branches/"+encode(target),false).path("commit").path("id").asText();
         if (!sha.equals(currentBase)) throw new RemoteFailure("GitLab target branch moved. Prepare a new delivery plan.",true);
         if (current==null) {
@@ -92,6 +92,7 @@ public class RfcDeliveryAdapters {
             call(gitRoot()+"/repository/commits",gitlabToken,Map.of("branch",source,"start_sha",sha,
                 "commit_message","SDDP delivery "+marker,"actions",actions),false);
         }
+        beforeMergeRequest.run();
         var mr=call(gitRoot()+"/merge_requests",gitlabToken,Map.of("source_branch",source,"target_branch",target,
             "title","SDDP RFC delivery","description","SDDP delivery marker: "+marker),false);
         return mergeRequest(mr);
@@ -157,7 +158,7 @@ public class RfcDeliveryAdapters {
             connection=(HttpURLConnection)URI.create(url).toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(5000);
-            connection.setReadTimeout(6000);
+            connection.setReadTimeout(20000);
             connection.setRequestProperty("Authorization","Bearer "+token);
             connection.setRequestProperty("Accept","application/json");
             if (payload!=null) {
