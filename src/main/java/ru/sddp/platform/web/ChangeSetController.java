@@ -74,6 +74,68 @@ public class ChangeSetController {
 
     public record Difference(String collection,String id,JsonNode before,JsonNode current) {}
 
+    @PostMapping("/change-sets/{id}/rebase")
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> rebase(@PathVariable UUID projectId,@PathVariable UUID id) {
+        db.queryForList("select id from projects where id=? for update", UUID.class, projectId);
+        lock(projectId,id);
+        var source = db.queryForMap("""
+            select c.spec_id,c.spec_version,b.model::text as original,sddp_architecture(c.project_id)::text as live
+            from change_sets c join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
+            where c.project_id=? and c.id=?
+            """,projectId,id);
+        var original = json.readTree((String)source.get("original"));
+        var live = json.readTree((String)source.get("live"));
+        var operations = db.queryForList("""
+            select object_id,operation,environment,payload::text as data,proposed::text as projection
+            from change_operations where project_id=? and change_set_id=?
+            order by (operation='ADD_API_VERSION') desc, object_id
+            """,projectId,id);
+        for (var operation : operations) {
+            var projection = json.readTree((String)operation.get("projection"));
+            var payload = json.readTree((String)operation.get("data"));
+            checkReference(original,live,"connections",operation.get("object_id").toString());
+            for (String field : List.of("source","target","serviceId"))
+                checkReference(original,live,"services",projection.path(field).asText(""));
+            for (String field : List.of("sourceApiId","targetApiId"))
+                checkReference(original,live,"apis",projection.path(field).asText(""));
+            checkReference(original,live,"apis",payload.path("apiId").asText(""));
+            checkReference(original,live,"apis",payload.path("expectedTargetApiId").asText(""));
+            String environment = (String)operation.get("environment");
+            if (environment != null) {
+                for (String key : original.path("environments").propertyNames()) {
+                    if (environment.equals(original.path("environments").path(key).path("code").asText()))
+                        checkReference(original,live,"environments",key);
+                }
+            }
+        }
+        var destination = capture(projectId,(UUID)source.get("spec_id"),(Long)source.get("spec_version"));
+        UUID newId = (UUID)destination.get("id");
+        if (id.equals(newId)) return destination;
+        if (Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from change_operations where project_id=? and change_set_id=?)
+            """,Boolean.class,projectId,newId)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Destination already has proposals");
+        for (var operation : operations) {
+            UUID key = (UUID)operation.get("object_id");
+            String data = (String)operation.get("data");
+            var next = switch ((String)operation.get("operation")) {
+                case "ADD_API_VERSION" -> new Operation(key,null,null,null,json.readValue(data,Version.class));
+                case "ADD_CONNECTION" -> new Operation(key,null,json.readValue(data,TopologyRequests.CreateConnectionRequest.class),null,null);
+                case "UPDATE_MAPPING" -> new Operation(key,null,null,json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class),null);
+                case "REBIND_TARGET" -> new Operation(key,json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),null,null,null);
+                default -> throw new IllegalStateException("Unknown draft operation");
+            };
+            propose(projectId,newId,next);
+        }
+        return destination;
+    }
+
+    private void checkReference(JsonNode original,JsonNode live,String collection,String id) {
+        if (!id.isEmpty() && !original.path(collection).path(id).equals(live.path(collection).path(id)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Changed reference /"+collection+"/"+id);
+    }
+
     public record Version(@NotNull UUID serviceId, @NotNull UUID apiId,
                           @NotNull @Valid TopologyRequests.CreateApiVersionRequest request) {}
     public record Operation(@NotNull UUID connectionId,

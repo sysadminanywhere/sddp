@@ -115,6 +115,20 @@ try {
   assert.equal(await remove(localEdge),204);
   assert.equal(await remove(local),204);
   assert.deepEqual(await post('/snapshot',{}),before);
+  const secondLocal = randomUUID();
+  await add({...draft,connectionId:secondLocal});
+  await add({...newConnection,connection:{...newConnection.connection,targetApiId:secondLocal}});
+  await post('/services',{name:'Unrelated',serviceType:'CORE'});
+  const rebased = await post(resource+'/rebase',{});
+  assert.notEqual(rebased.id,set.id);
+  const rebasedPreview = await (await fetch(project+'/change-sets/'+rebased.id+'/preview')).json();
+  assert.equal(rebasedPreview.stale,false);
+  assert.equal(rebasedPreview.proposals.length,3);
+  assert.equal(rebasedPreview.proposals.find(p=>p.id===localEdge).targetApiId,secondLocal);
+  const update = await fetch(project+'/services/'+target.id,{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'Billing renamed',serviceType:'CORE'})});
+  assert.ok(update.ok);
+  assert.equal((await fetch(project+'/change-sets/'+rebased.id+'/rebase',{method:'POST'})).status,409);
   const stale = await fetch(project+'/change-sets/'+first.id+'/operations',{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(operation)});
   assert.equal(stale.status,409);
