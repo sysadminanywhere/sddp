@@ -234,9 +234,11 @@ public class ChangeSetController {
 
     private void requireDraft(UUID projectId, UUID id) {
         if (Boolean.TRUE.equals(db.queryForObject("""
-            select trial_result is not null from change_sets where project_id=? and id=?
+            select s.trial_result is not null or exists(select 1 from rfc_reviews r
+              where r.project_id=s.project_id and r.change_set_id=s.id and r.status='APPROVED')
+            from change_sets s where s.project_id=? and s.id=?
             """,Boolean.class,projectId,id)))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"The change set was already applied");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The change set is approved or already applied");
     }
 
     @PostMapping("/change-sets/{id}/trial-apply")
@@ -249,15 +251,21 @@ public class ChangeSetController {
         var prior = db.queryForObject("select trial_result::text from change_sets where project_id=? and id=?",
             String.class,projectId,id);
         if (prior != null) return json.readTree(prior);
-        environments.requireWritable(projectId,"DEV",false);
+        requireDraft(projectId,id);
+        return applyOperations(projectId,id,"DEV",false);
+    }
+
+    // Called with project and change-set locks held inside the review transaction.
+    JsonNode applyOperations(UUID projectId,UUID id,String environment,boolean confirmProtected) {
+        var targetEnvironment=environments.requireWritable(projectId,environment,confirmProtected).getCode();
         var operations = db.queryForList("""
             select object_id,operation,environment,payload::text as data from change_operations
             where project_id=? and change_set_id=? order by (operation='ADD_API_VERSION') desc, object_id
             """,projectId,id);
         if (operations.isEmpty() || operations.stream().anyMatch(row->row.get("environment") != null
-                && !"DEV".equals(row.get("environment"))))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"Trial application requires a nonempty DEV change set");
-        var expected = comparableIr(previewIr(projectId,id,"DEV"));
+                && !targetEnvironment.equals(row.get("environment"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"A nonempty change set for the selected environment is required");
+        var expected = comparableIr(previewIr(projectId,id,targetEnvironment));
         var ids = new HashMap<UUID,UUID>();
         for (var operation : operations) {
             UUID key = (UUID)operation.get("object_id");
@@ -270,21 +278,21 @@ public class ChangeSetController {
                 case "ADD_CONNECTION" -> {
                     var c = json.readValue(data,TopologyRequests.CreateConnectionRequest.class);
                     UUID sourceApi = c.sourceApiId() == null ? null : ids.getOrDefault(c.sourceApiId(),c.sourceApiId());
-                    var request = new TopologyRequests.CreateConnectionRequest("DEV",c.sourceServiceId(),c.targetServiceId(),
+                    var request = new TopologyRequests.CreateConnectionRequest(targetEnvironment,c.sourceServiceId(),c.targetServiceId(),
                         sourceApi,ids.getOrDefault(c.targetApiId(),c.targetApiId()),c.transportType(),c.connectionSettings(),c.mappingRules());
-                    ids.put(key,topology.addConnection(projectId,request,false).id());
+                    ids.put(key,topology.addConnection(projectId,request,confirmProtected).id());
                 }
                 case "REBIND_TARGET" -> topology.rebindTargetVersion(projectId,key,
-                    json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),false);
+                    json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),confirmProtected);
                 case "UPDATE_MAPPING" -> topology.updateConnectionMapping(projectId,key,
-                    json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class).mappingRules(),false);
+                    json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class).mappingRules(),confirmProtected);
                 default -> throw new IllegalStateException("Unknown draft operation");
             }
         }
         persistence.flush();
-        if (!expected.equals(comparableIr(ir.build(projectId,"DEV"))))
+        if (!expected.equals(comparableIr(ir.build(projectId,targetEnvironment))))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Applied IR differs from the preview");
-        JsonNode result = json.valueToTree(Map.of("environment","DEV","resolvedIds",ids,"irVerified",true));
+        JsonNode result = json.valueToTree(Map.of("environment",targetEnvironment,"resolvedIds",ids,"irVerified",true));
         db.update("update change_sets set trial_result=cast(? as jsonb) where project_id=? and id=?",
             json.writeValueAsString(result),projectId,id);
         return result;
@@ -409,11 +417,12 @@ public class ChangeSetController {
                          @RequestParam long revision) {
         var candidates=db.queryForList("""
             select r.document::text as document,encode(sha256(convert_to(jsonb_build_array(
-                c.base_id,r.version,r.document,sddp_architecture(c.project_id),cast(? as text),
+                c.base_id,r.version,r.document,s.template_version,sddp_architecture(c.project_id),cast(? as text),
                 (select jsonb_agg(jsonb_build_array(o.object_id,o.operation,o.payload) order by o.object_id)
                  from change_operations o where o.project_id=c.project_id and o.change_set_id=c.id)
             )::text,'UTF8')),'hex') as digest
             from change_sets c join spec_revisions r on r.project_id=c.project_id and r.spec_id=c.spec_id
+            join specifications s on s.project_id=c.project_id and s.id=c.spec_id
             where c.project_id=? and c.id=? and r.version=?
             """,environment,projectId,id,revision);
         if (candidates.isEmpty()) throw new ResourceNotFoundException("RFC revision not found for this change set");

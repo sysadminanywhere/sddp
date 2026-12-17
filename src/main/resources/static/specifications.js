@@ -15,7 +15,7 @@
   const endpoint = () => base + '/' + spec.id;
   const confirmDiscard = () => !dirty || confirm(tr('Discard unsaved edits?', 'Отменить несохранённые изменения?'));
 
-  const tabs = ['specification-tab','architecture','contracts-tab','changes-tab'].map($);
+  const tabs = ['specification-tab','architecture','contracts-tab','changes-tab','reviews-tab'].map($);
   function showTab(tab) {
     for (const candidate of tabs) {
       candidate.setAttribute('aria-selected',String(candidate===tab));
@@ -26,6 +26,7 @@
       window.dispatchEvent(new CustomEvent('sddp:graph-fit-view'));
     if (tab.id==='contracts-tab') renderReferences($('contracts-panel'),true);
     if (tab.id==='changes-tab') renderReferences($('changes-panel'),false);
+    if (tab.id==='reviews-tab') loadReviews().catch(e=>feedback(e.message));
   }
   function renderReferences(panel, contracts) {
     panel.replaceChildren();
@@ -44,16 +45,139 @@
       } else panel.append(card.cloneNode(true));
     }
   }
-  tabs.forEach((tab,index)=>{
+  tabs.forEach(tab=>{
     tab.onclick = () => showTab(tab);
     tab.onkeydown = event => {
       const direction = {ArrowLeft:-1,ArrowRight:1};
-      const next = event.key==='Home' ? tabs[0] : event.key==='End' ? tabs.at(-1)
-        : direction[event.key] ? tabs[(index+direction[event.key]+tabs.length)%tabs.length] : null;
+      const visible=tabs.filter(item=>!item.hidden);
+      const index=visible.indexOf(tab);
+      const next = event.key==='Home' ? visible[0] : event.key==='End' ? visible.at(-1)
+        : direction[event.key] ? visible[(index+direction[event.key]+visible.length)%visible.length] : null;
       if (next) { event.preventDefault(); showTab(next); next.focus(); }
     };
   });
   showTab(tabs[0]);
+
+  async function loadReviews(selected) {
+    if (!spec || $('reviews-tab').hidden) return;
+    const active=spec;
+    const panel=$('reviews-panel');
+    const route=projectBase()+'/rfc-reviews';
+    const reviews=await (await request(route+'?specification='+active.id)).json();
+    if (spec!==active || accessLost) return;
+    panel.replaceChildren();
+    const note=document.createElement('p');
+    note.textContent=tr('Select a baseline in Architecture before submitting for review.',
+      'Перед отправкой на согласование выберите базу во вкладке «Архитектура».');
+    panel.append(note);
+    const field=document.createElement('select');
+    field.setAttribute('aria-label',tr('Review','Согласование'));
+    for (const review of reviews)
+      field.add(new Option('v'+review.revision+' · '+review.environment+' · '+review.status,review.id));
+    if (selected) field.value=selected;
+    const details=document.createElement('div');
+    const send=(url,body,headers={})=>request(url,{method:'POST',
+      headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+    const submit=document.createElement('button');
+    submit.textContent=tr('Submit for review','Отправить на согласование');
+    submit.disabled=!!compared;
+    submit.onclick=async ()=>{
+      if (spec!==active || accessLost || dirty || saving || liveEditor || !$('baselines').value) {
+        feedback(tr('Save the RFC and select a baseline first.','Сохраните RFC и выберите базу.'));
+        return;
+      }
+      submit.disabled=true;
+      try {
+        const result=await (await send(route,{specification:spec.id,revision:spec.version,
+          changeSet:$('baselines').value,environment:window.SDDP.state.environment})).json();
+        await loadReviews(result.id);
+      } catch(e) { feedback(e.message); submit.disabled=false; }
+    };
+    const render=async ()=>{
+      const id=field.value;
+      details.replaceChildren();
+      if (!id) return;
+      const result=await (await request(route+'/'+id)).json();
+      if (spec!==active || id!==field.value || !panel.contains(details)) return;
+      const status=document.createElement('p');
+      status.textContent=result.applied_at ? 'APPLIED' : result.status;
+      details.append(status);
+      const candidate=document.createElement('code');
+      candidate.textContent=result.candidate_hash;
+      details.append(candidate);
+      const list=document.createElement('ul');
+      for (const vote of result.decisions) {
+        const item=document.createElement('li');
+        item.textContent=vote.reviewer_role+' · '+vote.actor+' · '+vote.reason;
+        list.append(item);
+      }
+      details.append(list);
+      if (result.status==='IN_REVIEW') {
+        const role=document.createElement('select');
+        role.setAttribute('aria-label',tr('Reviewer role','Роль согласующего'));
+        role.add(new Option(tr('Analyst','Аналитик'),'ANALYST'));
+        role.add(new Option(tr('Tech lead','Техлид'),'TECH_LEAD'));
+        const reason=document.createElement('textarea');
+        reason.setAttribute('aria-label',tr('Decision reason','Причина решения'));
+        reason.maxLength=2000;
+        details.append(role,reason);
+        for (const accepted of [true,false]) {
+          const button=document.createElement('button');
+          button.textContent=accepted ? tr('Approve candidate','Утвердить кандидата') : tr('Request changes','Запросить изменения');
+          button.onclick=async ()=>{
+            if (!reason.value.trim() || spec!==active || accessLost) return;
+            button.disabled=true;
+            try {
+              await send(route+'/'+id+'/decisions',{role:role.value,accepted,reason:reason.value});
+              await loadReviews(id);
+            } catch(e) { feedback(e.message); button.disabled=false; }
+          };
+          details.append(button);
+        }
+      } else if (result.status==='APPROVED' && !result.applied_at) {
+        const apply=document.createElement('button');
+        apply.textContent=tr('Apply approved changes','Применить утверждённые изменения');
+        apply.onclick=async ()=>{
+          if (spec!==active || accessLost) return;
+          const protectedTarget=window.SDDP.isProtectedEnvironment(result.environment);
+          if (protectedTarget && !confirm(tr('Apply to protected environment? ','Применить в защищённом окружении? ')+result.environment))
+            return;
+          apply.disabled=true;
+          try {
+            await send(route+'/'+id+'/apply',{},protectedTarget ? {'X-SDDP-Confirm-Protected':'true'} : {});
+            await loadReviews(id);
+          } catch(e) { feedback(e.message); apply.disabled=false; }
+        };
+        details.append(apply);
+      } else if (result.applied_at) {
+        const preview=document.createElement('button');
+        preview.textContent=tr('Preview delivery files','Посмотреть файлы поставки');
+        preview.onclick=async ()=>{
+          try {
+            const delivery=await (await request(route+'/'+id+'/delivery-preview')).json();
+            if (!details.contains(preview) || id!==field.value) return;
+            details.querySelector('[data-delivery-preview]')?.remove();
+            const files=document.createElement('div');
+            files.dataset.deliveryPreview='';
+            for (const file of delivery.files) {
+              const entry=document.createElement('details');
+              const name=document.createElement('summary');
+              name.textContent=file.path;
+              const content=document.createElement('pre');
+              content.textContent=file.content;
+              entry.append(name,content);
+              files.append(entry);
+            }
+            details.append(files);
+          } catch(e) { feedback(e.message); }
+        };
+        details.append(preview);
+      }
+    };
+    field.onchange=()=>render().catch(e=>feedback(e.message));
+    panel.append(submit,field,details);
+    await render();
+  }
 
   async function request(url, options) {
     const response = await window.SDDP.sessionFetch(url, options);
@@ -1188,6 +1312,8 @@
     $('specification-tab').textContent = tr('Specification','Спецификация');
     $('contracts-tab').textContent = tr('Contracts','Контракты');
     $('changes-tab').textContent = tr('Changes','Изменения');
+    $('reviews-tab').textContent = tr('Reviews','Согласования');
+    window.SDDP.api(projectBase()+'/features').then(features=>{ $('reviews-tab').hidden=!features.reviews; }).catch(()=>{});
     $('graph').setAttribute('aria-label',tr('Topology preview','Предпросмотр топологии'));
     $('capture').textContent = tr('Capture baseline','Зафиксировать базу');
     $('baselines').setAttribute('aria-label',tr('Baseline','База сравнения'));

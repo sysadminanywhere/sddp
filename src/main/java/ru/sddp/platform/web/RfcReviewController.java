@@ -23,14 +23,60 @@ public class RfcReviewController {
     public record Submit(@NotNull UUID specification,@Min(1) long revision,@NotNull UUID changeSet,
                          @NotBlank @Size(max=50) String environment) {}
     public record Decision(@NotNull Role role,boolean accepted,@NotBlank @Size(max=2000) String reason) {}
+    public record DeliveryFile(String path,String content) {}
+    public record DeliveryPreview(UUID review,long revision,String candidate,List<DeliveryFile> files) {}
     private final JdbcTemplate db;
     private final ChangeSetController sets;
     private final ProjectAccessPolicy permissions;
+    private final tools.jackson.databind.ObjectMapper json;
 
-    public RfcReviewController(JdbcTemplate db,ChangeSetController sets,ProjectAccessPolicy permissions) {
+    public RfcReviewController(JdbcTemplate db,ChangeSetController sets,ProjectAccessPolicy permissions,
+                               tools.jackson.databind.ObjectMapper json) {
         this.db=db;
         this.sets=sets;
         this.permissions=permissions;
+        this.json=json;
+    }
+
+    @GetMapping
+    public List<Map<String,Object>> list(@PathVariable UUID projectId,@RequestParam UUID specification) {
+        return db.queryForList("""
+            select id,revision,change_set_id,environment,status,applied_at from rfc_reviews
+            where project_id=? and specification_id=? order by submitted_at desc limit 30
+            """,projectId,specification);
+    }
+
+    @PostMapping("/{id}/apply")
+    @Transactional
+    public Map<String,Object> apply(@PathVariable UUID projectId,@PathVariable UUID id,Authentication auth,
+            @RequestHeader(value=ru.sddp.platform.service.EnvironmentService.CONFIRM_HEADER,defaultValue="false") boolean confirm) {
+        String identity=actor(auth);
+        if (!permissions.hasPermission(auth,projectId.toString(),"design"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Design permission required");
+        // READ COMMITTED is intentional. Read the candidate only after getting
+        // the project lock, including writes that committed while we waited.
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        var rows=db.queryForList("""
+            select *,application_result::text as applied_result from rfc_reviews
+            where project_id=? and id=? for update
+            """,projectId,id);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Review not found");
+        var row=rows.getFirst();
+        if (!"APPROVED".equals(row.get("status"))) throw conflict("The candidate is not approved");
+        if (row.get("applied_result")!=null) return review(projectId,id);
+        if (!POLICY.equals(row.get("policy_version"))) throw conflict("The review policy changed");
+        UUID set=(UUID)row.get("change_set_id");
+        long revision=(Long)row.get("revision");
+        String environment=(String)row.get("environment");
+        lockCandidate(projectId,(UUID)row.get("specification_id"),revision,set);
+        var health=checkedCandidate(projectId,set,revision,environment);
+        if (!health.candidate().equals(row.get("candidate_hash"))) throw conflict("The reviewed candidate changed");
+        var result=sets.applyOperations(projectId,set,environment,confirm);
+        db.update("""
+            update rfc_reviews set application_result=cast(? as jsonb),applied_by=?,applied_at=clock_timestamp()
+            where project_id=? and id=?
+            """,json.writeValueAsString(result),identity,projectId,id);
+        return review(projectId,id);
     }
 
     @PostMapping
@@ -52,13 +98,41 @@ public class RfcReviewController {
 
     @GetMapping("/{id}")
     public Map<String,Object> review(@PathVariable UUID projectId,@PathVariable UUID id) {
-        var rows=db.queryForList("select * from rfc_reviews where project_id=? and id=?",projectId,id);
+        var rows=db.queryForList("""
+            select id,project_id,specification_id,revision,change_set_id,environment,candidate_hash,policy_version,
+              status,submitted_by,submitted_at,applied_by,applied_at,application_result::text as application_result
+            from rfc_reviews where project_id=? and id=?
+            """,projectId,id);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Review not found");
         var result=new LinkedHashMap<>(rows.getFirst());
+        if (result.get("application_result") instanceof String value) result.put("application_result",json.readTree(value));
         result.put("decisions",db.queryForList("""
             select reviewer_role,actor,accepted,reason,decided_at from rfc_review_decisions where review_id=? order by decided_at
             """,id));
         return result;
+    }
+
+    @GetMapping("/{id}/delivery-preview")
+    public DeliveryPreview deliveryPreview(@PathVariable UUID projectId,@PathVariable UUID id) {
+        var review=review(projectId,id);
+        if (!"APPROVED".equals(review.get("status")) || review.get("applied_at")==null)
+            throw conflict("Apply an approved candidate before preparing delivery");
+        long revision=(Long)review.get("revision");
+        UUID specification=(UUID)review.get("specification_id");
+        var document=json.readTree(db.queryForObject("""
+            select document::text from spec_revisions where project_id=? and spec_id=? and version=?
+            """,String.class,projectId,specification,revision));
+        var markdown=new StringBuilder().append("<!-- RFC ").append(specification).append(" revision ")
+            .append(revision).append(" -->\n\n");
+        for (var block : document.path("blocks")) markdown.append(block.path("markdown").asText()).append("\n\n");
+        var provenance=json.createObjectNode();
+        provenance.put("review",id.toString()).put("revision",revision)
+            .put("candidate",(String)review.get("candidate_hash")).put("environment",(String)review.get("environment"));
+        provenance.set("application",json.valueToTree(review.get("application_result")));
+        String path="docs/rfc/"+specification;
+        return new DeliveryPreview(id,revision,(String)review.get("candidate_hash"),List.of(
+            new DeliveryFile(path+".md",markdown.toString()),
+            new DeliveryFile(path+".architecture.json",provenance.toPrettyString())));
     }
 
     @PostMapping("/{id}/decisions")

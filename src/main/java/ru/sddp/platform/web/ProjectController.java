@@ -45,7 +45,7 @@ public class ProjectController {
     @GetMapping("/{projectId}/features")
     public java.util.Map<String, Boolean> features(@PathVariable UUID projectId) {
         projects.require(projectId);
-        return java.util.Map.of("specifications", specificationsEnabled);
+        return java.util.Map.of("specifications", specificationsEnabled,"reviews",specificationsEnabled && oidcEnabled);
     }
 
     @DeleteMapping("/{projectId}") @ResponseStatus(HttpStatus.NO_CONTENT)

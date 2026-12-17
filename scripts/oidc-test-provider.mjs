@@ -34,7 +34,8 @@ createServer(async (req,res)=>{
     if (callback!==app+'/login/oauth2/code/sddp' || url.searchParams.get('client_id')!=='sddp-test')
       return json({error:'invalid_request'},400);
     const code = randomUUID();
-    codes.set(code,url.searchParams.get('nonce'));
+    const subject=/(?:^|;\s*)fixture_subject=([A-Za-z0-9_-]{1,60})(?:;|$)/.exec(req.headers.cookie || '')?.[1] || 'fixture-user';
+    codes.set(code,{nonce:url.searchParams.get('nonce'),subject});
     const redirect = new URL(callback);
     redirect.searchParams.set('code',code);
     redirect.searchParams.set('state',url.searchParams.get('state'));
@@ -47,11 +48,11 @@ createServer(async (req,res)=>{
     for await (const chunk of req) body+=chunk;
     const code = new URLSearchParams(body).get('code');
     if (!codes.has(code)) return json({error:'invalid_grant'},400);
-    const nonce = codes.get(code);
+    const {nonce,subject} = codes.get(code);
     codes.delete(code);
     const now = Math.floor(Date.now()/1000);
     return json({access_token:'fixture-access',token_type:'Bearer',expires_in:300,id_token:token({
-      iss:issuer,aud:'sddp-test',sub:'fixture-user',iat:now,exp:now+300,nonce,roles:['SDDP_ADMIN']
+      iss:issuer,aud:'sddp-test',sub:subject,iat:now,exp:now+300,nonce,roles:['SDDP_ADMIN']
     })});
   }
   json({error:'not_found'},404);
