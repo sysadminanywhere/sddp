@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 
 /** Project-level authorization policy for OIDC requests. */
 public class ProjectAccessPolicy {
@@ -31,15 +31,20 @@ public class ProjectAccessPolicy {
         if (authentication == null || !authentication.isAuthenticated()) return false;
         if (authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_SDDP_ADMIN"))) return true;
         if (projectId == null) return false;
-        if (!(authentication instanceof JwtAuthenticationToken token)) return false;
-        Jwt jwt = token.getToken();
-        if (jwt.getClaims().containsKey("project_permissions")) {
-            Object value = jwt.getClaims().get("project_permissions");
+        Map<String,Object> claims;
+        if (authentication instanceof JwtAuthenticationToken token) claims = token.getToken().getClaims();
+        else if (authentication.getPrincipal() instanceof OidcUser user) {
+            if (user.getIdToken().getExpiresAt() == null ||
+                !user.getIdToken().getExpiresAt().isAfter(java.time.Instant.now())) return false;
+            claims = user.getIdToken().getClaims();
+        } else return false;
+        if (claims.containsKey("project_permissions")) {
+            Object value = claims.get("project_permissions");
             return value instanceof Map<?,?> projects
                 && projects.get(projectId) instanceof Collection<?> permissions && permissions.contains(permission);
         }
         if (!List.of("read","edit","design").contains(permission)) return false;
-        Object projects = jwt.getClaims().get("projects");
+        Object projects = claims.get("projects");
         if (projects instanceof Collection<?> values) {
             return values.stream().map(String::valueOf).anyMatch(projectId::equals);
         }

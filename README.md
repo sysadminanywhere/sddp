@@ -84,6 +84,8 @@ On an isolated test instance, set `SDDP_ARCHITECTURE_TRIAL_PROJECT` to the UUID 
 
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
+For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.
+
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
 
 The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.

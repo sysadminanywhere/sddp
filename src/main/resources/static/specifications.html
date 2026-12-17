@@ -30,9 +30,17 @@
     <section id="workspace" class="card" hidden>
       <div class="card-head"><h2 id="name"></h2><button class="secondary" id="export">Markdown ↓</button></div>
       <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button></div>
+      <div class="button-row" role="tablist" aria-label="RFC">
+        <button type="button" id="specification-tab" role="tab" aria-controls="specification-panel"></button>
+        <button type="button" id="architecture" role="tab" aria-controls="architecture-panel"></button>
+        <button type="button" id="contracts-tab" role="tab" aria-controls="contracts-panel"></button>
+        <button type="button" id="changes-tab" role="tab" aria-controls="changes-panel"></button>
+      </div>
+      <div id="specification-panel" role="tabpanel" aria-labelledby="specification-tab">
       <p class="hint" id="notice" role="status"></p>
-      <details>
-        <summary id="architecture"></summary>
+      <div id="fields" class="form section-gap"></div>
+      </div>
+      <div id="architecture-panel" role="tabpanel" aria-labelledby="architecture" hidden>
         <div class="button-row">
           <button id="capture"></button>
           <select id="baselines"></select>
@@ -40,8 +48,9 @@
         </div>
         <div id="differences" aria-live="polite"></div>
         <div id="graph" data-readonly="true" style="height: 360px" hidden></div>
-      </details>
-      <div id="fields" class="form section-gap"></div>
+      </div>
+      <div id="contracts-panel" role="tabpanel" aria-labelledby="contracts-tab" hidden></div>
+      <div id="changes-panel" role="tabpanel" aria-labelledby="changes-tab" hidden></div>
     </section>
   </main>
   <script src="/i18n.js"></script>

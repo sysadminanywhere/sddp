@@ -6,12 +6,53 @@
   const feedback = message => $('feedback').textContent = message;
   const failed = tr('Request failed. Export local edits before reloading.', 'Ошибка запроса. Перед перезагрузкой выгрузите локальные изменения.');
   const saved = tr('Saved', 'Сохранено');
+  let baseDocument;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
   const endpoint = () => base + '/' + spec.id;
   const confirmDiscard = () => !dirty || confirm(tr('Discard unsaved edits?', 'Отменить несохранённые изменения?'));
 
+  const tabs = ['specification-tab','architecture','contracts-tab','changes-tab'].map($);
+  function showTab(tab) {
+    for (const candidate of tabs) {
+      candidate.setAttribute('aria-selected',String(candidate===tab));
+      candidate.tabIndex = candidate===tab ? 0 : -1;
+      $(candidate.getAttribute('aria-controls')).hidden = candidate!==tab;
+    }
+    if (tab.id==='architecture' && !$('graph').hidden)
+      window.dispatchEvent(new CustomEvent('sddp:graph-fit-view'));
+    if (tab.id==='contracts-tab') renderReferences($('contracts-panel'),true);
+    if (tab.id==='changes-tab') renderReferences($('changes-panel'),false);
+  }
+  function renderReferences(panel, contracts) {
+    panel.replaceChildren();
+    const cards = contracts
+      ? [...$('fields').querySelectorAll('details')].filter(item=>item.querySelector('summary')?.textContent.startsWith('/openapi'))
+      : [...$('differences').querySelectorAll('[data-change-summary]')];
+    if (!cards.length) panel.textContent = contracts
+      ? tr('Open an OpenAPI block in Rich view to inspect its contract.','Откройте блок OpenAPI в визуальном режиме, чтобы просмотреть контракт.')
+      : tr('Compare a baseline in Architecture to see changes.','Сравните базу во вкладке «Архитектура», чтобы увидеть изменения.');
+    for (const card of cards) {
+      if (contracts) {
+        const button = document.createElement('button');
+        button.textContent = card.querySelector('summary').textContent;
+        button.onclick = () => { showTab(tabs[0]); card.open = true; card.querySelector('summary').focus(); };
+        panel.append(button);
+      } else panel.append(card.cloneNode(true));
+    }
+  }
+  tabs.forEach((tab,index)=>{
+    tab.onclick = () => showTab(tab);
+    tab.onkeydown = event => {
+      const direction = {ArrowLeft:-1,ArrowRight:1};
+      const next = event.key==='Home' ? tabs[0] : event.key==='End' ? tabs.at(-1)
+        : direction[event.key] ? tabs[(index+direction[event.key]+tabs.length)%tabs.length] : null;
+      if (next) { event.preventDefault(); showTab(next); next.focus(); }
+    };
+  });
+  showTab(tabs[0]);
+
   async function request(url, options) {
-    const response = await fetch(url, options);
+    const response = await window.SDDP.sessionFetch(url, options);
     if (!response.ok) throw Error(failed + ' HTTP ' + response.status);
     return response;
   }
@@ -21,25 +62,58 @@
     saving = true;
     const body = JSON.stringify(spec.document);
     try {
-      const result = await fetch(endpoint(), {
+      const result = await window.SDDP.sessionFetch(endpoint(), {
         method:'PATCH', body, headers:{'Content-Type':'application/json','If-Match':etag}
       });
       if (result.status === 412) {
-        const latest = await (await request(endpoint())).json();
+        const fresh = await request(endpoint());
+        const latest = await fresh.json();
         renderComparison(latest);
         feedback(tr('Conflict. Compare and export before reloading.', 'Конфликт. Сравните и выгрузите текст до перезагрузки.'));
+        offerMerge(latest,fresh.headers.get('etag'));
         return;
       }
       if (!result.ok) throw Error();
       const next = await result.json();
       etag = result.headers.get('etag');
       spec.version = next.version;
+      baseDocument = structuredClone(next.document);
       $('versions').prepend(new Option('v' + next.version, next.version, true, true));
       dirty = body !== JSON.stringify(spec.document);
       if (dirty) schedule();
       else feedback(saved);
     } catch { feedback(failed); }
     finally { saving = false; }
+  }
+
+  function offerMerge(latest, nextTag) {
+    const active = spec;
+    const original = baseDocument;
+    const sameStructure = (a,b) => a.blocks.length===b.blocks.length &&
+      a.blocks.every((block,index)=>block.id===b.blocks[index].id);
+    if (!sameStructure(original,latest.document) || !sameStructure(original,spec.document)) return;
+    const merge = document.createElement('button');
+    merge.textContent = tr('Merge independent block edits','Объединить независимые правки блоков');
+    merge.onclick = () => {
+      if (spec!==active || saving || loading || !sameStructure(original,spec.document)) return;
+      const merged = structuredClone(latest.document);
+      for (const [i,block] of original.blocks.entries()) {
+        const local = spec.document.blocks[i].markdown;
+        const remote = latest.document.blocks[i].markdown;
+        if (local!==block.markdown && remote!==block.markdown && local!==remote) {
+          merge.remove();
+          return feedback(tr('Both sessions changed the same block. Compare the edits before saving.',
+            'Оба сеанса изменили один блок. Сравните правки перед сохранением.'));
+        }
+        if (local!==block.markdown) merged.blocks[i].markdown = local;
+      }
+      spec.document = merged;
+      baseDocument = structuredClone(latest.document);
+      etag = nextTag;
+      draw();
+      schedule();
+    };
+    $('feedback').append(' ',merge);
   }
 
   function schedule() {
@@ -291,7 +365,7 @@
         rebase.onclick = async () => {
           rebase.disabled = true;
           try {
-            const response = await fetch(projectBase()+'/change-sets/'+id+'/rebase', {method:'POST'});
+            const response = await window.SDDP.sessionFetch(projectBase()+'/change-sets/'+id+'/rebase', {method:'POST'});
             const body = await response.json();
             if (!response.ok) {
               const fallback = response.status === 409
@@ -313,6 +387,7 @@
       }
       for (const edge of result.proposals) {
         const proposed = document.createElement('pre');
+        proposed.dataset.changeSummary = '';
         const label = edge.operation === 'REBIND_TARGET'
           ? tr('Proposed version','Предложенная версия')
           : edge.operation;
@@ -417,6 +492,7 @@
       }
       for (const change of result.changes) {
         const row = document.createElement('details');
+        row.dataset.changeSummary = '';
         const title = document.createElement('summary');
         const item = change.current || change.before;
         title.textContent = (!change.before ? '+ ' : !change.current ? '− ' : '~ ')+
@@ -444,6 +520,7 @@
       const history = await (await request(url + '/revisions')).json();
       const old = version && Number(version) !== latest.version;
       spec = old ? await (await request(url + '?version=' + version)).json() : latest;
+      baseDocument = structuredClone(spec.document);
       dirty = false;
       etag = response.headers.get('etag');
       $('name').textContent = spec.title;
@@ -531,6 +608,9 @@
     base = projectBase() + '/specifications';
     $('back').href = projectUrl();
     $('architecture').textContent = tr('Architecture history','История архитектуры');
+    $('specification-tab').textContent = tr('Specification','Спецификация');
+    $('contracts-tab').textContent = tr('Contracts','Контракты');
+    $('changes-tab').textContent = tr('Changes','Изменения');
     $('graph').setAttribute('aria-label',tr('Topology preview','Предпросмотр топологии'));
     $('capture').textContent = tr('Capture baseline','Зафиксировать базу');
     $('baselines').setAttribute('aria-label',tr('Baseline','База сравнения'));

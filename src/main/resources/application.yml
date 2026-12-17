@@ -32,3 +32,6 @@ sddp:
     oidc:
       enabled: ${SDDP_OIDC_ENABLED:false}
       issuer-uri: ${SDDP_OIDC_ISSUER_URI:}
+      browser-enabled: ${SDDP_OIDC_BROWSER_ENABLED:false}
+      client-id: ${SDDP_OIDC_CLIENT_ID:}
+      client-secret: ${SDDP_OIDC_CLIENT_SECRET:}

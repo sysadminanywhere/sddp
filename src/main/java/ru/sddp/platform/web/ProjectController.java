@@ -23,7 +23,15 @@ public class ProjectController {
     }
 
     @GetMapping
-    public List<ApiModels.ProjectResponse> list() { return projects.list(); }
+    public List<ApiModels.ProjectResponse> list(org.springframework.security.core.Authentication user) {
+        var all = projects.list();
+        if (!oidcEnabled) return all;
+        var policy = new ru.sddp.platform.config.ProjectAccessPolicy();
+        return all.stream().filter(project -> policy.hasPermission(user,project.id().toString(),"read")).toList();
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${sddp.security.oidc.enabled:false}")
+    private boolean oidcEnabled;
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
     public ApiModels.ProjectResponse create(@Valid @RequestBody ApiModels.CreateProjectRequest request) { return projects.create(request); }

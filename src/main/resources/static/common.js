@@ -73,13 +73,43 @@
     }
   }
 
+  let browserSession;
+  async function sessionFetch(path, options = {}) {
+    const url = new URL(path,location.href);
+    if (browserSession && url.origin === location.origin && !/^(GET|HEAD|OPTIONS)$/i.test(options.method || 'GET')) {
+      const headers = new Headers(options.headers);
+      headers.set(browserSession.header,browserSession.csrf);
+      options = {...options,headers};
+    }
+    return fetch(path,options);
+  }
+
+  async function loadBrowserSession() {
+    const response = await fetch('/session',{headers:{Accept:'application/json'},redirect:'manual'});
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return;
+    browserSession = await response.json();
+    const header = document.querySelector('#app-shell .topbar');
+    if (!header) return;
+    const ru = document.documentElement.lang === 'ru';
+    const control = document.createElement(browserSession.subject ? 'button' : 'a');
+    control.textContent = browserSession.subject ? (ru ? 'Выйти' : 'Sign out') : (ru ? 'Войти' : 'Sign in');
+    if (browserSession.subject) {
+      control.onclick = async () => {
+        const result = await sessionFetch('/logout',{method:'POST',redirect:'manual'});
+        if (result.ok || result.type==='opaqueredirect') location.assign('/');
+        else status(ru ? 'Не удалось завершить сеанс' : 'Could not end session','error');
+      };
+    } else control.href = '/oauth2/authorization/sddp';
+    header.append(control);
+  }
+
   async function request(path, { method = 'GET', body, headers = {} } = {}) {
     const init = { method, headers: { ...headers } };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    const response = await fetch(path, init);
+    const response = await sessionFetch(path, init);
     if (!response.ok) throw new Error(problemMessage(await response.text()));
     return response;
   }
@@ -336,6 +366,7 @@
   async function init() {
     renderShell();
     bindControls();
+    await loadBrowserSession().catch(()=>{});
     try {
       await refreshProjects();
       await refreshEnvironments();
@@ -346,6 +377,7 @@
   }
 
   window.SDDP = {
+    sessionFetch,
     state,
     api,
     projectBase,
