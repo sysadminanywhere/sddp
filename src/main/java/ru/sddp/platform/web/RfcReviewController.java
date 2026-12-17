@@ -46,6 +46,24 @@ public class RfcReviewController {
             """,projectId,specification);
     }
 
+    @GetMapping("/by-service/{service}")
+    public List<Map<String,Object>> byService(@PathVariable UUID projectId,@PathVariable UUID service) {
+        return db.queryForList("""
+            select r.id,r.specification_id,s.title,r.revision,r.environment,r.candidate_hash,r.applied_at
+            from rfc_reviews r
+            join specifications s on s.project_id=r.project_id and s.id=r.specification_id
+            join spec_revisions v on v.project_id=r.project_id and v.spec_id=r.specification_id and v.version=r.revision
+            where r.project_id=? and r.applied_at is not null and (
+                exists(select 1 from change_operations o where o.project_id=r.project_id and o.change_set_id=r.change_set_id
+                    and ? in (o.payload->>'serviceId',o.payload->>'sourceServiceId',o.payload->>'targetServiceId'))
+                or exists(select 1 from jsonb_array_elements(v.document->'blocks') as b
+                    where (regexp_match(b->>'markdown',
+                        '^[[:space:]]*/service[[:space:]]+[^[:space:]]+[[:space:]]+([0-9a-f-]+)[[:space:]]+[^[:space:]]+[[:space:]]*$'))[1]=?)
+            )
+            order by r.applied_at desc limit 50
+            """,projectId,service.toString(),service.toString());
+    }
+
     @PostMapping("/{id}/apply")
     @Transactional
     public Map<String,Object> apply(@PathVariable UUID projectId,@PathVariable UUID id,Authentication auth,

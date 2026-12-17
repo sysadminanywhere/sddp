@@ -64,6 +64,7 @@
     const panel=$('reviews-panel');
     const route=projectBase()+'/rfc-reviews';
     const reviews=await (await request(route+'?specification='+active.id)).json();
+    const linkedReview=new URLSearchParams(location.search).get('review');
     if (spec!==active || accessLost) return;
     panel.replaceChildren();
     const note=document.createElement('p');
@@ -74,7 +75,7 @@
     field.setAttribute('aria-label',tr('Review','Согласование'));
     for (const review of reviews)
       field.add(new Option('v'+review.revision+' · '+review.environment+' · '+review.status,review.id));
-    if (selected) field.value=selected;
+    if (reviews.some(review=>review.id===(selected ?? linkedReview))) field.value=selected ?? linkedReview;
     const details=document.createElement('div');
     const send=(url,body,headers={})=>request(url,{method:'POST',
       headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
@@ -283,7 +284,8 @@
       pack.href=route+'/plans/'+plan.id+'/package';
       pack.textContent=tr('Download development package','Скачать пакет разработки');
       panel.append(pack);
-      const trace=await (await request(route+'/trace')).json();
+      const matrix=await (await request(route+'/matrix')).json();
+      const trace=matrix.delivery;
       if (!panel.isConnected || accessLost) return;
       const list=document.createElement('ul');
       const details=document.createElement('details');
@@ -308,7 +310,28 @@
         }
         list.append(row);
       }
+      for (const [requirement,references] of Object.entries(matrix.requirements)) {
+        const row=document.createElement('li');
+        row.textContent=requirement+' · '+(references.length
+          ? references.map(item=>item.kind+' '+item.status+' '+item.resolvedObject).join(', ')
+          : tr('No reviewed architecture reference','Нет архитектурной ссылки в утверждённой редакции'));
+        if (!trace.some(entry=>entry.requirement===requirement))
+          row.append(' · '+tr('No delivery task','Нет задачи поставки'));
+        list.append(row);
+      }
+      if (matrix.unexplainedOperations.length) {
+        const item=document.createElement('li');
+        item.textContent=tr('Operations without a requirement link','Операции без ссылки на требование')+
+          ' · '+matrix.unexplainedOperations.map(entry=>entry.operation+' '+entry.object_id).join(', ');
+        list.append(item);
+      }
       if (list.childElementCount) panel.append(details);
+      for (const ci of data.ci ?? []) {
+        const item=document.createElement('p');
+        item.textContent='CI '+ci.run_id+' · '+ci.result.tests+' · '+ci.result.contract+
+          (ci.result.paths?.length ? ' · '+ci.result.paths.join(', ') : '');
+        panel.append(item);
+      }
     }
   }
 
@@ -1446,7 +1469,10 @@
     $('contracts-tab').textContent = tr('Contracts','Контракты');
     $('changes-tab').textContent = tr('Changes','Изменения');
     $('reviews-tab').textContent = tr('Reviews','Согласования');
-    window.SDDP.api(projectBase()+'/features').then(features=>{ $('reviews-tab').hidden=!features.reviews; }).catch(()=>{});
+    const featuresReady=window.SDDP.api(projectBase()+'/features').then(features=>{
+      $('reviews-tab').hidden=!features.reviews;
+      return features.reviews;
+    }).catch(()=>false);
     $('graph').setAttribute('aria-label',tr('Topology preview','Предпросмотр топологии'));
     $('capture').textContent = tr('Capture baseline','Зафиксировать базу');
     $('baselines').setAttribute('aria-label',tr('Baseline','База сравнения'));
@@ -1464,7 +1490,12 @@
     $('submit').disabled = false;
     const connection = new URLSearchParams(location.search).get('connection');
     const specification = new URLSearchParams(location.search).get('specification');
-    if (specification && /^[0-9a-f-]{36}$/i.test(specification)) open(specification);
+    if (specification && /^[0-9a-f-]{36}$/i.test(specification)) {
+      const selectedReview=new URLSearchParams(location.search).get('review');
+      Promise.all([open(specification),featuresReady]).then(([,reviewsEnabled])=>{
+        if (selectedReview && reviewsEnabled && spec?.id===specification) showTab($('reviews-tab'));
+      }).catch(e=>feedback(e.message));
+    }
     if (connection) window.SDDP.api(projectBase()+'/topology?environment='+encodeURIComponent(window.SDDP.state.environment))
       .then(graph=>{
         const edge = graph.edges.find(item=>item.id===connection);

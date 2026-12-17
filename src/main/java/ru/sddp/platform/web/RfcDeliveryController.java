@@ -32,6 +32,10 @@ public class RfcDeliveryController {
     public record Task(@NotBlank @Size(max=150) String summary,@Size(max=80) String requirement) {}
     public record Draft(Boolean publishGitLab,@NotNull @Size(max=12) List<@NotNull @Valid Task> tasks) {}
     public record Confirmation(@Pattern(regexp="[a-f0-9]{64}") @NotNull String digest) {}
+    public record CiReport(@Pattern(regexp="[A-Za-z0-9._-]{1,120}") @NotNull String runId,
+        @Pattern(regexp="(?:[a-f0-9]{40}|[a-f0-9]{64})") @NotNull String sha,
+        @Pattern(regexp="[a-f0-9]{64}") @NotNull String candidate,
+        @NotNull Boolean testsPassed,@Size(max=262144) String openapi) {}
     private record Claim(String kind,String marker,JsonNode payload,boolean reconcileOnly,int attempt) {}
 
     private final JdbcTemplate db;
@@ -67,14 +71,61 @@ public class RfcDeliveryController {
             row.put("payload",json.readTree((String)row.get("payload")));
             result.put("plan",row);
             result.put("actions",db.queryForList("""
-                select action_no,kind,payload::text as payload,status,attempts,external_url,diagnostic
+                select action_no,kind,payload::text as payload,status,attempts,external_url,diagnostic,source_sha
                 from rfc_delivery_actions where plan_id=? order by action_no
                 """,row.get("id")).stream().map(action->{
                     action.put("payload",json.readTree((String)action.get("payload")));
                     return action;
                 }).toList());
+            result.put("ci", db.queryForList("""
+                select run_id,source_sha,result::text as result,reported_at from rfc_delivery_ci
+                where plan_id=? order by reported_at desc limit 20
+                """,row.get("id")).stream().map(run->{
+                    run.put("result",json.readTree((String)run.get("result")));
+                    return run;
+                }).toList());
         }
         return result;
+    }
+
+    @PostMapping("/plans/{plan}/ci")
+    public Map<String,Object> submitCi(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
+                                      @Valid @RequestBody CiReport report,Authentication auth) {
+        if (!permissions.hasPermission(auth,projectId.toString(),"verify-ci"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"CI verification permission required");
+        var stored=plan(projectId,review,plan,false);
+        var payload=json.readTree((String)stored.get("payload"));
+        if (stored.get("confirmed_at")==null || !report.candidate().equals(payload.path("candidate").asText()))
+            throw conflict("CI candidate differs from the confirmed delivery");
+        var shas=db.queryForList("""
+            select source_sha from rfc_delivery_actions where plan_id=? and kind='GITLAB' and status='SUCCEEDED'
+            """,String.class,plan);
+        if (shas.isEmpty() || !report.sha().equals(shas.getFirst()))
+            throw conflict("CI SHA differs from the published GitLab source commit");
+        String approved=null;
+        for (var file : payload.path("files"))
+            if ("openapi.yaml".equals(file.path("path").asText())) approved=file.path("content").asText();
+        var result=json.createObjectNode().put("tests",report.testsPassed() ? "PASSED" : "FAILED");
+        if (approved==null || report.openapi()==null || report.openapi().isBlank()) {
+            result.put("contract","MISSING");
+        } else {
+            try {
+                var differences=openApi.differences(approved,report.openapi());
+                result.put("contract",differences.isEmpty() ? "MATCH" : "DRIFT");
+                result.set("paths",json.valueToTree(differences));
+            } catch (IllegalArgumentException | tools.jackson.core.JacksonException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid build OpenAPI");
+            }
+        }
+        String digest=hash(json.writeValueAsString(report));
+        db.update("""
+            insert into rfc_delivery_ci(plan_id,run_id,source_sha,payload_digest,result)
+            values (?,?,?,?,cast(? as jsonb)) on conflict do nothing
+            """,plan,report.runId(),report.sha(),digest,json.writeValueAsString(result));
+        String saved=db.queryForObject("select payload_digest from rfc_delivery_ci where plan_id=? and run_id=?",
+            String.class,plan,report.runId());
+        if (!digest.equals(saved)) throw conflict("CI run already reports different evidence");
+        return Map.of("runId",report.runId(),"sha",report.sha(),"result",result);
     }
 
     @GetMapping("/trace")
@@ -88,6 +139,41 @@ public class RfcDeliveryController {
             where r.project_id=? and r.id=? and p.confirmed_at is not null
             order by a.action_no
             """,projectId,review);
+    }
+
+    @GetMapping("/matrix")
+    public Map<String,Object> matrix(@PathVariable UUID projectId,@PathVariable UUID review) {
+        var reviewed=reviews.review(projectId,review);
+        var document=json.readTree(db.queryForObject("""
+            select document::text from spec_revisions where project_id=? and spec_id=? and version=?
+            """,String.class,projectId,reviewed.get("specification_id"),reviewed.get("revision")));
+        var operations=db.queryForList("""
+            select object_id,operation from change_operations where project_id=? and change_set_id=?
+            order by object_id,operation
+            """,projectId,reviewed.get("change_set_id"));
+        var result=json.valueToTree(reviewed.get("application_result")).path("resolvedIds");
+        var requirements=new TreeMap<String,List<Map<String,Object>>>();
+        var explained=new HashSet<String>();
+        for (var block : document.path("blocks")) {
+            String[] fields=block.path("markdown").asText().strip().split("\\s+");
+            if (fields.length!=4 || !Set.of("/service","/openapi","/architecture","/mapping").contains(fields[0])
+                || !fields[1].equals(reviewed.get("change_set_id").toString())
+                || !fields[3].matches("[A-Za-z0-9][A-Za-z0-9._-]{0,79}")) continue;
+            String object=fields[2];
+            var linked=operations.stream().filter(operation->object.equals(operation.get("object_id").toString())).toList();
+            if (!linked.isEmpty()) explained.add(object);
+            requirements.computeIfAbsent(fields[3],key->new ArrayList<>()).add(Map.of(
+                "block",block.path("id").asText(),"kind",fields[0].substring(1),"object",object,
+                "resolvedObject",result.path(object).asText(object),"operations",linked,
+                "status",reviewed.get("applied_at")!=null && !linked.isEmpty() ? "APPLIED" : "REFERENCED"));
+        }
+        var delivery=trace(projectId,review);
+        for (var row : delivery)
+            if (row.get("requirement") instanceof String requirement)
+                requirements.computeIfAbsent(requirement,key->new ArrayList<>());
+        return Map.of("revision",reviewed.get("revision"),"candidate",reviewed.get("candidate_hash"),
+            "requirements",requirements,"delivery",delivery,"unexplainedOperations",
+            operations.stream().filter(row->!explained.contains(row.get("object_id").toString())).toList());
     }
 
     @GetMapping("/plans/{plan}/package")
@@ -216,12 +302,12 @@ public class RfcDeliveryController {
             try {
                 var result="GITLAB".equals(claim.kind()) ? adapters.gitlab(payload,claim.marker(),claim.reconcileOnly())
                     : adapters.youtrack(claim.payload(),claim.marker(),claim.reconcileOnly());
-                finish(plan,number,claim,result.found() ? "SUCCEEDED" : "UNKNOWN",result.url(),
+                finish(plan,number,claim,result.found() ? "SUCCEEDED" : "UNKNOWN",result.url(),result.sourceSha(),
                     result.found() ? null : "No exact external marker found. Verify in the destination before retrying.");
             } catch (RfcDeliveryAdapters.RemoteFailure ex) {
-                finish(plan,number,claim,ex.rejected() && !claim.reconcileOnly() ? "FAILED" : "UNKNOWN",null,ex.getMessage());
+                finish(plan,number,claim,ex.rejected() && !claim.reconcileOnly() ? "FAILED" : "UNKNOWN",null,null,ex.getMessage());
             } catch (RuntimeException ex) {
-                finish(plan,number,claim,"UNKNOWN",null,"Delivery result could not be established. Reconcile before continuing.");
+                finish(plan,number,claim,"UNKNOWN",null,null,"Delivery result could not be established. Reconcile before continuing.");
             }
         }
         return state(projectId,review,auth);
@@ -247,11 +333,11 @@ public class RfcDeliveryController {
             "UNKNOWN".equals(state) || "RUNNING".equals(state),attempt);
     }
 
-    private void finish(UUID plan,int number,Claim claim,String state,String url,String diagnostic) {
+    private void finish(UUID plan,int number,Claim claim,String state,String url,String sourceSha,String diagnostic) {
         db.update("""
-            update rfc_delivery_actions set status=?,external_url=?,diagnostic=?
+            update rfc_delivery_actions set status=?,external_url=?,source_sha=?,diagnostic=?
             where plan_id=? and action_no=? and attempts=?
-            """,state,url,diagnostic,plan,number,claim.attempt());
+            """,state,url,sourceSha,diagnostic,plan,number,claim.attempt());
     }
 
     private void enqueue(UUID plan,UUID review,int number,String kind,JsonNode payload) {

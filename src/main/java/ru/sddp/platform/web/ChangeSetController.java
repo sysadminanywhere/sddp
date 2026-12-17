@@ -514,6 +514,25 @@ public class ChangeSetController {
             var manifest=previewIr(projectId,id,environment);
             var findings=new ArrayList<Finding>();
             findings.add(new Finding("PROJECTED_IR","INFO","PASSED","ir",""));
+            for (var service : manifest.services()) for (var connection : service.outbound_connections()) {
+                if (!"KAFKA".equals(connection.transport_type())) continue;
+                for (var method : connection.methods()) {
+                    var event=method.event_operation();
+                    if (!"payment.completed".equals(connection.connection_settings().path("target_endpoint").asText())
+                        && (event==null || !"payment.completed".equals(event.topic()))) continue;
+                    var schema=method.request_schema();
+                    var properties=schema.path("properties");
+                    boolean supported="object".equals(schema.path("type").asText()) && properties.isObject()
+                        && !properties.isEmpty() && properties.properties().stream().allMatch(property ->
+                            Set.of("string","boolean","integer","number").contains(property.getValue().path("type").asText()));
+                    if (!supported || event==null || !"payment.completed".equals(event.topic()) || !"PUB_SUB".equals(method.pattern())
+                        || connection.mapping_rules()!=null && !connection.mapping_rules().isNull()
+                        || !"NONE".equals(connection.connection_settings().path("security_type").asText("NONE")))
+                        findings.add(new Finding("KAFKA_PILOT_CONTRACT",
+                        "ERROR","VIOLATION",service.service_name()+" → "+method.method_name(),
+                        "The Kafka pilot requires plaintext broker settings and an unmapped, flat scalar JSON payload with SEND/RECEIVE metadata."));
+                }
+            }
             for (var row : db.queryForList("""
                 select o.payload::text as payload,o.proposed::text as next,to_jsonb(a)::text as previous
                 from change_operations o join service_apis a on a.id=cast(o.payload->>'apiId' as uuid)

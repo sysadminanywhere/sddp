@@ -13,7 +13,9 @@ import tools.jackson.databind.*;
 public class RfcDeliveryAdapters {
     public record Destination(String gitlab,String repository,String branch,String baseSha,String youtrack,String issueProject) {}
     public record Target(String gitlab,String repository,String branch,String youtrack,String issueProject) {}
-    public record Outcome(String url, boolean found) {}
+    public record Outcome(String url, boolean found, String sourceSha) {
+        Outcome(String url, boolean found) { this(url,found,null); }
+    }
     public static final class RemoteFailure extends RuntimeException {
         private final boolean rejected;
         RemoteFailure(String message,boolean rejected) { super(message); this.rejected=rejected; }
@@ -69,7 +71,7 @@ public class RfcDeliveryAdapters {
         String sha=plan.path("destination").path("baseSha").asText();
         var existing=gitGet("/merge_requests?scope=all&source_branch="+encode(source)+"&target_branch="+encode(target),false);
         for (var mr : existing) if (mr.path("description").asText().contains(marker))
-            return new Outcome(trustedLink(gitlab,mr.path("web_url").asText()),true);
+            return mergeRequest(mr);
         if (!existing.isArray() || !existing.isEmpty()) throw new RemoteFailure("Unexpected merge request during reconciliation",false);
         var current=gitGet("/repository/branches/"+encode(source),true);
         if (current!=null && !current.path("commit").path("message").asText().contains(marker))
@@ -92,7 +94,13 @@ public class RfcDeliveryAdapters {
         }
         var mr=call(gitRoot()+"/merge_requests",gitlabToken,Map.of("source_branch",source,"target_branch",target,
             "title","SDDP RFC delivery","description","SDDP delivery marker: "+marker),false);
-        return new Outcome(trustedLink(gitlab,mr.path("web_url").asText()),true);
+        return mergeRequest(mr);
+    }
+
+    private Outcome mergeRequest(JsonNode mr) {
+        String sha=mr.path("sha").asText(mr.path("diff_refs").path("head_sha").asText());
+        return new Outcome(trustedLink(gitlab,mr.path("web_url").asText()),true,
+            sha.matches("(?:[a-f0-9]{40}|[a-f0-9]{64})") ? sha : null);
     }
 
     public record RepositoryFile(String content,String lastCommit) {}

@@ -235,6 +235,25 @@
         }
         link.after(list);
       }).catch(()=>{});
+      Promise.allSettled([edge.source,edge.target].map(service=>api(projectBase()+'/rfc-reviews/by-service/'+service)))
+        .then(results=>{
+          if (!link.isConnected) return;
+          const reviewed=new Map();
+          for (const result of results) if (result.status==='fulfilled')
+            for (const review of result.value) reviewed.set(review.id,review);
+          if (!reviewed.size) return;
+          const list=document.createElement('ul');
+          for (const review of reviewed.values()) {
+            const item=document.createElement('li');
+            const reference=document.createElement('a');
+            reference.href='/specifications.html?'+new URLSearchParams({projectId:state.projectId,
+              environment:review.environment,specification:review.specification_id,review:review.id});
+            reference.textContent=review.title+' · v'+review.revision+' · '+review.environment;
+            item.append(reference);
+            list.append(item);
+          }
+          link.after(list);
+        });
     }
   }
 

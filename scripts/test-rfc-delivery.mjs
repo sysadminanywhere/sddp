@@ -6,6 +6,7 @@ const project = process.env.SDDP_TEST_DELIVERY_PROJECT;
 assert.match(project, /^[0-9a-f-]{36}$/);
 const base = '/api/v1/projects/'+project;
 const origin = process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18760';
+const live = process.argv[2] === 'live';
 assert.match(origin, /^http:\/\/127\.0\.0\.1:(18746|18760)$/);
 async function token(subject, approval) {
   const params = new URLSearchParams({subject});
@@ -32,7 +33,7 @@ async function seed() {
   const current = await fetch(origin+base+specPath,{headers:{Authorization:'Bearer '+admin}});
   const document = spec.document;
   const fence = String.fromCharCode(96).repeat(3);
-  document.blocks[0].markdown += '\n\n'+fence+'openapi\npaths:\n  /pay:\n    post:\n      summary: Create payment\n      responses:\n        "201": {description: Created}\n'+fence+'\n';
+  document.blocks[0].markdown += '\n\n'+fence+'openapi\npaths:\n  /pay:\n    post:\n      summary: Create payment\n      requestBody:\n        content:\n          application/json:\n            schema:\n              type: object\n              properties:\n                amount: {type: integer}\n      responses:\n        "201": {description: Created}\n'+fence+'\n';
   const saved = await fetch(origin+base+specPath,{
     method:'PATCH',headers:{Authorization:'Bearer '+admin,'Content-Type':'application/json','If-Match':current.headers.get('etag')},
     body:JSON.stringify(document)
@@ -55,19 +56,19 @@ async function seed() {
     await api(route+'/decisions',{role,accepted:true,reason:'Delivery fixture'},reviewer);
   }
   await api(route+'/apply',{});
-  return {specification:spec.id, review:review.id, delivery:route+'/delivery'};
+  return {specification:spec.id, review:review.id, source:source.id, delivery:route+'/delivery'};
 }
 
 async function submit() {
-  const {delivery} = await seed();
+  const {delivery,source,review} = await seed();
   const tasks = ['Contract','Payment','Notification','Integration tests'].map((summary,index)=>({summary,requirement:'REQ-00'+(index+1)}));
   await api(delivery+'/plans',{tasks},await token('delivery-reader','read'),403);
   const draft = await api(delivery+'/plans',{tasks});
   const plan = delivery+'/plans/'+draft.plan.id;
-  assert.match(draft.plan.payload.destination.baseSha,/^a{40}$/);
+  assert.match(draft.plan.payload.destination.baseSha,live ? /^[a-f0-9]{40,64}$/ : /^a{40}$/);
   assert.equal(draft.actions.length,0);
   const openapi=draft.plan.payload.files.find(file=>file.path==='openapi.yaml');
-  assert.match(openapi.before,/Existing operation/);
+  assert.ok(openapi.before);
   assert.match(openapi.content,/Create payment/);
   await api(plan+'/actions/0/run',{},admin,409);
   await api(plan+'/confirm',{digest:'0'.repeat(64)},admin,409);
@@ -75,10 +76,17 @@ async function submit() {
   assert.equal((await confirm()).actions.length,5);
   assert.equal((await confirm()).actions.length,5);
   const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
-  assert.equal((await run(0)).status,'UNKNOWN');
-  for (const index of [1,2]) assert.equal((await run(index)).status,'SUCCEEDED');
-  assert.equal((await run(3)).status,'FAILED');
-  return { delivery, plan, candidate:draft.plan.payload.candidate };
+  if (live) {
+    for (const index of [0,1,2,3,4]) {
+      const action=await run(index);
+      assert.equal(action.status,'SUCCEEDED',JSON.stringify(action));
+    }
+  } else {
+    assert.equal((await run(0)).status,'UNKNOWN');
+    for (const index of [1,2]) assert.equal((await run(index)).status,'SUCCEEDED');
+    assert.equal((await run(3)).status,'FAILED');
+  }
+  return { delivery, plan, source, review, candidate:draft.plan.payload.candidate, contract:openapi.content };
 }
 
 const checkpoint = process.env.SDDP_TEST_DELIVERY_CHECKPOINT;
@@ -91,7 +99,7 @@ if (process.argv[2] === 'prepare') {
   console.log('Restart the application before resuming the delivery test');
   process.exit(0);
 }
-const {delivery, plan, candidate} = process.argv[2] === 'resume'
+const {delivery, plan, source, review, candidate, contract} = process.argv[2] === 'resume'
   ? JSON.parse(readFileSync(checkpoint,'utf8')) : await submit();
 const run = async index => (await api(plan+'/actions/'+index+'/run',{})).actions[index];
 assert.equal((await run(0)).status,'SUCCEEDED');
@@ -102,4 +110,22 @@ const trace = await api(delivery+'/trace');
 assert.equal(new Set(trace.map(row=>row.external_url)).size,5);
 assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,2);
 assert.ok(trace.every(row=>row.candidate_hash===candidate));
+const matrix = await api(delivery+'/matrix');
+assert.equal(matrix.candidate,candidate);
+assert.equal(matrix.unexplainedOperations.length,1);
+assert.ok((await api('/rfc-reviews/by-service/'+source)).some(row=>row.id===review && row.candidate_hash===candidate));
+const ci = await token('delivery-ci','verify-ci');
+const sourceSha=(await run(0)).source_sha;
+assert.match(sourceSha,/^[a-f0-9]{40,64}$/);
+const built = {runId:'test-pass',sha:sourceSha,candidate,testsPassed:true,openapi:contract};
+await api(plan+'/ci',{...built,sha:'0'.repeat(40)},ci,409);
+await api(plan+'/ci',{...built,candidate:'0'.repeat(64)},ci,409);
+assert.equal((await api(plan+'/ci',built,ci)).result.contract,'MATCH');
+assert.equal((await api(plan+'/ci',built,ci)).result.tests,'PASSED');
+await api(plan+'/ci',{...built,testsPassed:false},ci,409);
+const drift = await api(plan+'/ci',{...built,runId:'mismatch',testsPassed:false,
+  openapi:contract.replace(/(["']?)integer\1/,'number')},ci);
+assert.equal(drift.result.tests,'FAILED');
+assert.deepEqual(drift.result.paths,['/paths/~1pay/post/requestBody/content/application~1json/schema/properties/amount/type']);
+assert.equal((await api(plan+'/ci',{...built,runId:'missing',openapi:null},ci)).result.contract,'MISSING');
 console.log('Delivery confirmation, lost MR response, tracker retry, and revision trace passed');

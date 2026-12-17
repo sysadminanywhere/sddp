@@ -2,6 +2,9 @@ package ru.sddp.platform.service;
 
 import java.util.Objects;
 import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.StreamReadFeature;
@@ -48,6 +51,26 @@ public class DeliveryOpenApiMerge {
         }
         JsonNode original = yaml.readTree(base);
         return document.equals(original) ? base : yaml.writeValueAsString(document);
+    }
+
+    public List<String> differences(String approved,String built) {
+        var differences=new ArrayList<String>();
+        compare("",object(yaml.readTree(approved),"Approved OpenAPI"),
+            object(yaml.readTree(built),"Build OpenAPI"),differences);
+        return List.copyOf(differences);
+    }
+
+    private static void compare(String path,JsonNode before,JsonNode after,List<String> differences) {
+        if (differences.size()>=100 || Objects.equals(before,after)) return;
+        if (before!=null && after!=null && before.isObject() && after.isObject()) {
+            var keys=new TreeSet<>(before.propertyNames());
+            keys.addAll(after.propertyNames());
+            for (String key : keys) compare(path+"/"+key.replace("~","~0").replace("/","~1"),
+                before.get(key),after.get(key),differences);
+        } else if (before!=null && after!=null && before.isArray() && after.isArray()) {
+            for (int i=0;i<Math.max(before.size(),after.size()) && differences.size()<100;i++)
+                compare(path+"/"+i,before.get(i),after.get(i),differences);
+        } else differences.add(path);
     }
 
     private static ObjectNode object(JsonNode node, String label) {

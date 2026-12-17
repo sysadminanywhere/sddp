@@ -6,7 +6,10 @@ const [cert, key] = process.argv.slice(2);
 const sha = 'a'.repeat(40);
 const originalOpenApi = 'openapi: 3.0.3\ninfo: {title: Billing, version: 1.0.0}\npaths:\n  /pay:\n    get:\n      summary: Existing operation\n      responses:\n        "200": {description: OK}\n';
 const issues = [];
-let branch, mr, issueAttempts = 0, mrAttempts = 0, commits = 0;
+const branches = new Map();
+const mergeRequests = new Map();
+const rejected = new Set();
+let issueAttempts = 0, mrAttempts = 0, commits = 0;
 const server = https.createServer({ cert: readFileSync(cert), key: readFileSync(key) }, async (request, response) => {
   const url = new URL(request.url, 'https://localhost:18759');
   const path = decodeURIComponent(url.pathname);
@@ -19,8 +22,14 @@ const server = https.createServer({ cert: readFileSync(cert), key: readFileSync(
       return send({encoding:'base64',content:Buffer.from(originalOpenApi).toString('base64'),last_commit_id:sha});
     }
     if (path.endsWith('/branches/main')) return send({commit: {id: sha}});
-    if (path.includes('/branches/sddp/')) return branch ? send(branch) : send({}, 404);
-    if (path.endsWith('/merge_requests')) return send(mr ? [mr] : []);
+    if (path.includes('/branches/sddp/')) {
+      const branch=branches.get(path.slice(path.indexOf('/branches/')+'/branches/'.length));
+      return branch ? send(branch) : send({}, 404);
+    }
+    if (path.endsWith('/merge_requests')) {
+      const mr=mergeRequests.get(url.searchParams.get('source_branch'));
+      return send(mr ? [mr] : []);
+    }
     if (path === '/api/issues') return send(issues.filter(issue => issue.description.includes(url.searchParams.get('query'))));
   }
   let raw = '';
@@ -35,16 +44,23 @@ const server = https.createServer({ cert: readFileSync(cert), key: readFileSync(
     assert.match(openapi.content,/Create payment/);
     assert.ok(body.actions.filter(action => action !== openapi).every(action => action.action === 'create'));
     commits++;
-    branch = {commit: {message: body.commit_message}};
+    const branch = {commit: {message: body.commit_message}};
+    branches.set(body.branch,branch);
     return send(branch, 201);
   }
   if (path.endsWith('/merge_requests')) {
     mrAttempts++;
-    mr = {description: body.description, web_url: 'https://localhost:18759/team/billing/-/merge_requests/1'};
+    const mr = {description: body.description, sha:'b'.repeat(40),
+      web_url: 'https://localhost:18759/team/billing/-/merge_requests/'+mrAttempts};
+    mergeRequests.set(body.source_branch,mr);
     return request.socket.destroy();
   }
   if (path === '/api/issues') {
-    if (++issueAttempts === 3) return send({}, 429);
+    issueAttempts++;
+    if (body.summary === 'Notification' && !rejected.has(body.description)) {
+      rejected.add(body.description);
+      return send({}, 429);
+    }
     const issue = {...body, idReadable: 'PAY-'+(issues.length+1)};
     issues.push(issue);
     return send(issue, 201);
