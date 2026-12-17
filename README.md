@@ -88,6 +88,8 @@ For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OI
 
 Administrators can revoke browser sessions for the configured issuer with `POST /api/v1/browser-sessions/revoke` and a JSON `subject` matching the ID token's `sub`. Open RFC editors detect revocation on their next request and keep unsaved text available for export. The editor checks for saved revisions every 1.5 seconds and shows a merge option after concurrent edits to independent blocks.
 
+Set `SDDP_COLLABORATION_ENABLED=true` to enable **Join live draft** for editable RFCs on a single application instance. This mode uses Yjs and WebSocket for Markdown blocks and journals updates in PostgreSQL. **Save live revision** checkpoints the journal into RFC history and closes the old room. Reload to reconnect to a draft or to join the room for the new revision. Enable the same flag when running the OIDC browser fixture to exercise simultaneous edits inside one block.
+
 The local browser acceptance fixture uses `node scripts/oidc-test-provider.mjs` on port 18745 and SDDP on port 18746 with issuer `http://127.0.0.1:18745`, client ID `sddp-test`, and client secret `fixture`. Enable OIDC, browser sign-in and specifications on a disposable database, then run `node scripts/playwright-oidc-collaboration.cjs` with Playwright installed.
 
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.

@@ -390,6 +390,23 @@ public class ChangeSetController {
         return ir.buildProjected(projectId,code,edges,drafts(projectId,id));
     }
 
+    public record Finding(String code,String severity,String status,String source,String recommendation) {}
+
+    @GetMapping("/change-sets/{id}/checks")
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<Finding> checks(@PathVariable UUID projectId,@PathVariable UUID id,@RequestParam String environment) {
+        var result=preview(projectId,id,environment);
+        if (Boolean.TRUE.equals(result.get("stale"))) return List.of(
+            new Finding("ARCHITECTURE_BASELINE","ERROR","VIOLATION","architecture","Rebase the proposals and review changes."),
+            new Finding("PROJECTED_IR","INFO","NOT_CHECKED","ir","Run the checks again after rebasing."));
+        try {
+            previewIr(projectId,id,environment);
+            return List.of(new Finding("PROJECTED_IR","INFO","PASSED","ir",""));
+        } catch (IllegalArgumentException ex) {
+            return List.of(new Finding("PROJECTED_IR","ERROR","VIOLATION","ir",ex.getMessage()));
+        }
+    }
+
     @GetMapping("/change-sets/{id}/preview")
     public Map<String,Object> preview(@PathVariable UUID projectId,@PathVariable UUID id,
                                       @RequestParam(required=false) String environment) {

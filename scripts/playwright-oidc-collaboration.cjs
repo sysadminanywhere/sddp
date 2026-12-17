@@ -3,10 +3,11 @@ const {chromium} = require('playwright');
 
 (async () => {
   const browser = await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+  const secondBrowser = await chromium.launch({channel:process.env.SDDP_SECOND_BROWSER_CHANNEL ?? process.env.SDDP_BROWSER_CHANNEL});
   const baseURL = 'http://127.0.0.1:18746';
   const pages = [];
-  const login = async () => {
-    const page = await browser.newPage({baseURL});
+  const login = async (target=browser) => {
+    const page = await target.newPage({baseURL});
     pages.push(page);
     await page.goto('/');
     await page.getByRole('link',{name:'Sign in'}).click();
@@ -21,7 +22,7 @@ const {chromium} = require('playwright');
   let projectPath;
   try {
     const one = await login();
-    const two = await login();
+    const two = await login(secondBrowser);
     const projects = '/api/v1/projects';
     const project = await mutate(one,projects,{name:'OIDC browser '+crypto.randomUUID()});
     assert.equal(project.status,201,project.body);
@@ -55,6 +56,30 @@ const {chromium} = require('playwright');
     await one.getByRole('button',{name:'Merge independent block edits'}).click();
     await one.getByText('Both sessions changed the same block.',{exact:false}).waitFor();
     assert.equal(await field(one).inputValue(),'Unsaved competing edit');
+    if (process.env.SDDP_COLLABORATION_ENABLED==='true') {
+      await Promise.all(pages.map(page=>page.reload()));
+      const join = async page => {
+        await page.getByRole('button',{name:'Join live draft'}).click();
+        await page.getByText('Live draft connected',{exact:true}).waitFor();
+      };
+      await Promise.all(pages.map(join));
+      const preEdit = await field(one).inputValue();
+      await Promise.all([
+        field(one).fill('FIRST '+preEdit),
+        field(two).fill(preEdit+' SECOND')
+      ]);
+      for (const page of pages) await page.waitForFunction(()=>document.querySelector('#fields textarea')?.value==='FIRST Competing edit SECOND');
+      await two.reload();
+      await join(two);
+      assert.equal(await field(two).inputValue(),'FIRST Competing edit SECOND');
+      const saved = one.waitForResponse(response=>response.request().method()==='PATCH');
+      await one.getByRole('button',{name:'Save live revision'}).click();
+      assert.equal((await saved).status(),200);
+      await one.getByRole('button',{name:'Join live draft'}).waitFor();
+      assert.equal((await (await one.request.get(rfc)).json()).document.blocks[0].markdown,'FIRST Competing edit SECOND');
+      await two.reload();
+      await Promise.all(pages.map(join));
+    }
     const revoked = await mutate(one,'/api/v1/browser-sessions/revoke',{subject:'fixture-user'});
     assert.equal(revoked.status,204,revoked.body);
     for (const page of pages) {
@@ -62,7 +87,8 @@ const {chromium} = require('playwright');
       assert.equal(await page.locator('#fields').evaluate(node=>node.inert),true);
       assert.equal((await page.request.get(projectPath+'/specifications/'+spec.id)).status(),401);
     }
-    assert.equal(await field(one).inputValue(),'Unsaved competing edit');
+    assert.equal(await field(one).inputValue(),process.env.SDDP_COLLABORATION_ENABLED==='true'
+      ? 'FIRST Competing edit SECOND' : 'Unsaved competing edit');
     console.log('OIDC authorization code, cross-browser revisions and session revocation passed');
   } finally {
     if (projectPath) {
@@ -72,6 +98,6 @@ const {chromium} = require('playwright');
       const deleted = await mutate(cleanup,projectPath,undefined,'DELETE');
       assert.equal(deleted.status,204,deleted.body);
     }
-    await browser.close();
+    await Promise.all([browser.close(),secondBrowser.close()]);
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -15,7 +15,8 @@
     "@xyflow/react": "12.8.5",
     "dagre": "^0.8.5",
     "react": "19.1.1",
-    "react-dom": "19.1.1"
+    "react-dom": "19.1.1",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "vite": "6.4.6"

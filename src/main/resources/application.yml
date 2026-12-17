@@ -26,6 +26,8 @@ management:
       exposure:
         include: health,info,metrics
 sddp:
+  specifications:
+    collaboration-enabled: ${SDDP_COLLABORATION_ENABLED:false}
   audit:
     retention-days: ${SDDP_AUDIT_RETENTION_DAYS:90}
   security:

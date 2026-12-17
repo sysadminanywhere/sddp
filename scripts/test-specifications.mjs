@@ -118,6 +118,8 @@ try {
   };
   assert.match(JSON.stringify(await projectIr('DEV')),/\/v3\/payments/);
   assert.doesNotMatch(JSON.stringify(await projectIr('PROD')),/\/v3\/payments/);
+  const checks = async () => (await fetch(project+resource+'/checks?environment=DEV')).json();
+  assert.equal((await checks())[0].status,'PASSED');
   const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
   assert.equal(await remove(local),409);
   assert.equal(await remove(localEdge),204);
@@ -128,6 +130,7 @@ try {
   await add({...newConnection,connection:{...newConnection.connection,targetApiId:secondLocal}});
   await post('/services',{name:'Unrelated',serviceType:'CORE'});
   assert.equal((await fetch(project+resource+'/ir?environment=DEV')).status,409);
+  assert.deepEqual((await checks()).map(finding=>finding.status),['VIOLATION','NOT_CHECKED']);
   const rebased = await post(resource+'/rebase',{});
   assert.notEqual(rebased.id,set.id);
   const rebasedPreview = await (await fetch(project+'/change-sets/'+rebased.id+'/preview')).json();

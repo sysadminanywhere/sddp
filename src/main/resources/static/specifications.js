@@ -8,6 +8,7 @@
   const saved = tr('Saved', 'Сохранено');
   let baseDocument;
   let accessLost = false;
+  let liveEditor = null;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
   const endpoint = () => base + '/' + spec.id;
   const confirmDiscard = () => !dirty || confirm(tr('Discard unsaved edits?', 'Отменить несохранённые изменения?'));
@@ -104,7 +105,7 @@
   }
 
   async function synchronize() {
-    if (!spec || loading || saving || accessLost) return;
+    if (!spec || loading || saving || accessLost || liveEditor) return;
     const current = spec;
     const startTag = etag;
     try {
@@ -239,6 +240,95 @@
     if (compared) renderComparison(compared);
   }
   $('mode').onclick = () => { rich = !rich; draw(); };
+
+  $('collaboration-start').onclick = () => {
+    if (liveEditor || dirty || saving || compared || accessLost) {
+      feedback(tr('Finish saving before joining the live draft.','Дождитесь сохранения перед входом в общий черновик.'));
+      return;
+    }
+    const url = new URL(endpoint()+'/collaboration/'+spec.version,location.href);
+    url.protocol = location.protocol==='https:' ? 'wss:' : 'ws:';
+    const areas = new Map();
+    const checkpoint = $('collaboration-save');
+    editors.forEach(editor=>editor.destroy());
+    editors = [];
+    $('notice').textContent = '';
+    $('fields').replaceChildren(...spec.document.blocks.map((block,index)=>{
+      const wrapper = document.createElement('label');
+      wrapper.textContent = tr('Live block ','Общий блок ')+(index+1);
+      const area = document.createElement('textarea');
+      area.value = block.markdown;
+      area.readOnly = true;
+      area.oninput = () => {
+        block.markdown=area.value;
+        liveEditor.replace(block.id,area.value);
+        checkpoint.disabled = true;
+      };
+      areas.set(block.id,area);
+      wrapper.append(area);
+      return wrapper;
+    }));
+    $('collaboration-start').disabled = true;
+    $('mode').disabled = true;
+    $('versions').disabled = true;
+    $('architecture-panel').inert = true;
+    checkpoint.hidden = false;
+    checkpoint.disabled = true;
+    const refresh = () => {
+      for (const block of spec.document.blocks) {
+        const area=areas.get(block.id);
+        const value=liveEditor.value(block.id);
+        if (area.value!==value) {
+          const previous=area.value;
+          let prefix=0;
+          while (prefix<previous.length && prefix<value.length && previous[prefix]===value[prefix]) prefix++;
+          let suffix=0;
+          while (suffix<previous.length-prefix && suffix<value.length-prefix &&
+                 previous[previous.length-1-suffix]===value[value.length-1-suffix]) suffix++;
+          const oldEnd=previous.length-suffix;
+          const newEnd=value.length-suffix;
+          const adjust=position=>position<prefix ? position : position>=oldEnd ? position+newEnd-oldEnd : newEnd;
+          const start=adjust(area.selectionStart),end=adjust(area.selectionEnd);
+          area.value=value;
+          area.setSelectionRange(start,end);
+        }
+        block.markdown=value;
+      }
+      checkpoint.disabled = liveEditor.checkpoint()===null;
+    };
+    liveEditor = SpecEditor.collaborate(spec.document.blocks,url,{
+      ready() {
+        refresh();
+        areas.forEach(area=>area.readOnly=false);
+        feedback(tr('Live draft connected','Общий черновик подключён'));
+      },
+      changed:refresh,
+      closed(code) {
+        areas.forEach(area=>area.readOnly=true);
+        checkpoint.disabled=true;
+        if (code===1008) { stopEditing(); return; }
+        feedback(tr('Live draft disconnected. Reload to reconnect or export your text.',
+          'Связь с общим черновиком прервалась. Перезагрузите страницу или выгрузите текст.'));
+      }
+    });
+    checkpoint.onclick = async () => {
+      const sequence=liveEditor.checkpoint();
+      if (sequence===null) return;
+      checkpoint.disabled=true;
+      try {
+        const response = await window.SDDP.sessionFetch(endpoint(),{method:'PATCH',
+          headers:{'Content-Type':'application/json','If-Match':etag,'X-RFC-Sequence':String(sequence)},
+          body:JSON.stringify(spec.document)});
+        if ([401,403].includes(response.status)) { stopEditing(); return; }
+        if (!response.ok) throw Error(failed+' HTTP '+response.status);
+        const id=spec.id;
+        liveEditor.close();
+        liveEditor=null;
+        await open(id);
+      } catch (e) { feedback(e.message); }
+      finally { if (liveEditor && !accessLost) checkpoint.disabled=liveEditor.checkpoint()===null; }
+    };
+  };
 
   function architectureBlockForm(container, baseline, graph, apis) {
     const form = document.createElement('form');
@@ -548,7 +638,7 @@
   };
 
   async function open(id, version) {
-    if (accessLost) return;
+    if (accessLost || liveEditor) return;
     if (saving || loading || !confirmDiscard()) {
       if (spec) $('versions').value = spec.version;
       return;
@@ -570,6 +660,12 @@
       $('versions').replaceChildren(...history.map(r => new Option('v' + r.version + ' · ' + r.author,r.version)));
       $('versions').value = spec.version;
       compared = old ? latest : null;
+      $('collaboration-tools').hidden=!spec.collaboration || !!old;
+      $('collaboration-start').disabled=false;
+      $('collaboration-save').hidden=true;
+      $('mode').disabled=false;
+      $('versions').disabled=false;
+      $('architecture-panel').inert=false;
       draw();
       $('capture').disabled = !!old;
       $('differences').replaceChildren();
@@ -679,6 +775,8 @@
         if (edge && !$('title').value) $('title').value = (name(edge.source)+' → '+name(edge.target)).slice(0,240);
       }).catch(e=>feedback(e.message));
     $('reload').textContent = tr('Reload latest','Загрузить последнюю версию');
+    $('collaboration-start').textContent = tr('Join live draft','Открыть общий черновик');
+    $('collaboration-save').textContent = tr('Save live revision','Сохранить общую редакцию');
     list().catch(e=>feedback(e.message));
   });
 })();

@@ -25,6 +25,8 @@ public class SpecificationController {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final ProjectService projects;
+    @org.springframework.beans.factory.annotation.Value("${sddp.specifications.collaboration-enabled:false}")
+    private boolean collaborationEnabled;
 
     public SpecificationController(JdbcTemplate db, ObjectMapper json, ProjectService projects) {
         this.db = db;
@@ -85,6 +87,7 @@ public class SpecificationController {
         if (rows.isEmpty()) throw new ResourceNotFoundException("Specification revision not found");
         var row = rows.getFirst();
         row.put("document",json.readTree((String)row.get("document")));
+        row.put("collaboration",collaborationEnabled);
         return ResponseEntity.ok().eTag(tag(id,(Long)row.get("version"))).body(row);
     }
 
@@ -92,6 +95,7 @@ public class SpecificationController {
     @Transactional
     public ResponseEntity<?> save(@PathVariable UUID projectId, @PathVariable UUID id,
                                   @RequestHeader("If-Match") String expected,
+                                  @RequestHeader(value="X-RFC-Sequence",required=false) Long sequence,
                                   @Valid @RequestBody Document document, Principal user) {
         if (document.blocks().stream().map(Block::id).distinct().count() != document.blocks().size())
             throw new IllegalArgumentException("Duplicate block ID");
@@ -102,6 +106,12 @@ public class SpecificationController {
         long current = versions.getFirst();
         if (!tag(id,current).equals(expected))
             throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
+        long journal = db.queryForObject("""
+            select coalesce(max(sequence),0) from rfc_collaboration_updates
+            where project_id=? and spec_id=? and version=?
+            """,Long.class,projectId,id,current);
+        if ((sequence != null || journal != 0) && !Objects.equals(sequence,journal))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload the live draft before checkpointing");
         db.update("update specifications set version=version+1 where project_id=? and id=?",projectId,id);
         append(projectId,id,current+1,document,user);
         return read(projectId,id,current+1);
