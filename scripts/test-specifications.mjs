@@ -17,7 +17,8 @@ async function createProject() {
 }
 
 try {
-  const base = await createProject();
+  const trial = process.env.SDDP_TRIAL_TEST_PROJECT;
+  const base = trial ? projects+'/'+trial+'/specifications' : await createProject();
   const other = await createProject();
   const response = await fetch(base, {
     method:'POST', headers:{'Content-Type':'application/json'},
@@ -140,6 +141,39 @@ try {
   const stale = await fetch(project+'/change-sets/'+first.id+'/operations',{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(operation)});
   assert.equal(stale.status,409);
+  if (trial) {
+    const trialSet = await capture();
+    const trialPath = '/change-sets/'+trialSet.id;
+    const extra = await post('/services',{name:'Trial source',serviceType:'CORE'});
+    const currentSet = await capture();
+    const currentPath = '/change-sets/'+currentSet.id;
+    assert.equal((await fetch(project+trialPath+'/trial-apply',{method:'POST'})).status,409);
+    await post(currentPath+'/operations',{...draft,connectionId:local});
+    await post(currentPath+'/operations',{...newConnection,connection:{...newConnection.connection,
+      sourceServiceId:extra.id}});
+    await post(currentPath+'/operations',{connectionId:edge.id,mapping:{
+      mappingRules:{target_api:'pay v1',transformations:[]}}});
+    const conflictingEdge = randomUUID();
+    await post(currentPath+'/operations',{...newConnection,connectionId:conflictingEdge,
+      connection:{...newConnection.connection,environment:'PROD'}});
+    const beforeApply = await post('/snapshot',{});
+    const failedApply = await fetch(project+currentPath+'/trial-apply',{method:'POST'});
+    assert.ok(!failedApply.ok);
+    assert.deepEqual(await post('/snapshot',{}),beforeApply);
+    assert.equal((await fetch(project+currentPath+'/operations/'+conflictingEdge,{method:'DELETE'})).status,204);
+    const applied = await post(currentPath+'/trial-apply',{});
+    assert.equal(applied.irVerified,true);
+    assert.deepEqual(await post(currentPath+'/trial-apply',{}),applied);
+    const connection = applied.resolvedIds[localEdge];
+    const linked = await fetch(url+'/connection-requirements',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({connectionId:connection,requirementKey:'REQ-TRIAL'})});
+    assert.equal(linked.status,204);
+    const reverse = await (await fetch(project+'/connections/'+connection+'/requirements')).json();
+    assert.equal(reverse[0].requirement_key,'REQ-TRIAL');
+    const after = await post('/snapshot',{});
+    assert.equal(after.connections.filter(c=>c.environment==='PROD').length,0);
+    assert.equal(after.connections.filter(c=>c.environment==='DEV').length,2);
+  }
   console.log('RFC-204: revisions, isolation, duplicate blocks and concurrent saves passed');
 } finally {
   for (const project of created) assert.ok((await fetch(project,{method:'DELETE'})).ok);

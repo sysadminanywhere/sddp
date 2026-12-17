@@ -80,6 +80,8 @@ Set `SDDP_SPECIFICATIONS_ENABLED=true` before starting the server. Open a projec
 
 Use **Rich view** for visual editing. Switching views preserves the original Markdown until edited. HTML stays in plain text and Mermaid stays in fenced code blocks. Under **Architecture history**, capture a baseline for the saved revision and compare it with the current project. This comparison does not apply changes.
 
+On an isolated test instance, set `SDDP_ARCHITECTURE_TRIAL_PROJECT` to the UUID of one disposable project. Its `POST /api/v1/projects/{projectId}/change-sets/{id}/trial-apply` endpoint accepts DEV drafts and checks the applied IR against the preview in the same transaction. An empty setting disables the endpoint.
+
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
 
 The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.

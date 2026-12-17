@@ -7,6 +7,10 @@ import java.time.Instant;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    @ExceptionHandler(org.springframework.dao.CannotAcquireLockException.class)
+    ResponseEntity<Problem> busy() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new Problem(409,"The project is being updated. Retry the request."));
+    }
     @ExceptionHandler(ResourceNotFoundException.class)
     ResponseEntity<Problem> notFound(ResourceNotFoundException ex) { return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new Problem(404, ex.getMessage())); }
     @ExceptionHandler({IllegalArgumentException.class, org.springframework.web.bind.MethodArgumentNotValidException.class})

@@ -31,6 +31,10 @@ public class ChangeSetController {
     private final ServiceCatalogService catalog;
     private final EnvironmentService environments;
     private final ru.sddp.platform.service.IntermediateRepresentationBuilder ir;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager persistence;
+    @org.springframework.beans.factory.annotation.Value("${sddp.architecture.trial-project:}")
+    private String trialProject;
 
     public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
                                ServiceCatalogService catalog, EnvironmentService environments,
@@ -77,11 +81,40 @@ public class ChangeSetController {
 
     public record Difference(String collection,String id,JsonNode before,JsonNode current) {}
 
+    public record RequirementLink(@NotNull UUID connectionId,
+        @jakarta.validation.constraints.NotNull
+        @jakarta.validation.constraints.Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,79}") String requirementKey) {}
+
+    @PostMapping("/specifications/{specId}/connection-requirements")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void linkRequirement(@PathVariable UUID projectId,@PathVariable UUID specId,
+                                @Valid @RequestBody RequirementLink link) {
+        int written = db.update("""
+            insert into connection_requirements(project_id,connection_id,spec_id,requirement_key)
+            select s.project_id,c.id,s.id,?
+            from specifications s join topology_connections c on c.project_id=s.project_id
+            where s.project_id=? and s.id=? and c.id=?
+            on conflict (project_id,connection_id,spec_id,requirement_key) do update set requirement_key=excluded.requirement_key
+            """,
+            link.requirementKey(),projectId,specId,link.connectionId());
+        if (written == 0) throw new ResourceNotFoundException("Specification or connection not found");
+    }
+
+    @GetMapping("/connections/{connectionId}/requirements")
+    public List<Map<String,Object>> linkedRequirements(@PathVariable UUID projectId,@PathVariable UUID connectionId) {
+        return db.queryForList("""
+            select s.id as spec_id,s.title,r.requirement_key from connection_requirements r
+            join specifications s on s.project_id=r.project_id and s.id=r.spec_id
+            where r.project_id=? and r.connection_id=? order by s.title,r.requirement_key
+            """,projectId,connectionId);
+    }
+
     @PostMapping("/change-sets/{id}/rebase")
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> rebase(@PathVariable UUID projectId,@PathVariable UUID id) {
         db.queryForList("select id from projects where id=? for update", UUID.class, projectId);
         lock(projectId,id);
+        requireDraft(projectId,id);
         var source = db.queryForMap("""
             select c.spec_id,c.spec_version,b.model::text as original,sddp_architecture(c.project_id)::text as live
             from change_sets c join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
@@ -168,11 +201,81 @@ public class ChangeSetController {
                 UUID.class, projectId,id).isEmpty()) throw new ResourceNotFoundException("Change set not found");
     }
 
+    private void requireDraft(UUID projectId, UUID id) {
+        if (Boolean.TRUE.equals(db.queryForObject("""
+            select trial_result is not null from change_sets where project_id=? and id=?
+            """,Boolean.class,projectId,id)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The change set was already applied");
+    }
+
+    @PostMapping("/change-sets/{id}/trial-apply")
+    @Transactional
+    public JsonNode trialApply(@PathVariable UUID projectId,@PathVariable UUID id) {
+        var projects = db.queryForList("select id::text from projects where id=? for update",String.class,projectId);
+        if (trialProject.isBlank() || projects.isEmpty() || !trialProject.equals(projects.getFirst()))
+            throw new ResourceNotFoundException("Trial application is disabled for this project");
+        lock(projectId,id);
+        var prior = db.queryForObject("select trial_result::text from change_sets where project_id=? and id=?",
+            String.class,projectId,id);
+        if (prior != null) return json.readTree(prior);
+        environments.requireWritable(projectId,"DEV",false);
+        var operations = db.queryForList("""
+            select object_id,operation,environment,payload::text as data from change_operations
+            where project_id=? and change_set_id=? order by (operation='ADD_API_VERSION') desc, object_id
+            """,projectId,id);
+        if (operations.isEmpty() || operations.stream().anyMatch(row->row.get("environment") != null
+                && !"DEV".equals(row.get("environment"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Trial application requires a nonempty DEV change set");
+        var expected = comparableIr(previewIr(projectId,id,"DEV"));
+        var ids = new HashMap<UUID,UUID>();
+        for (var operation : operations) {
+            UUID key = (UUID)operation.get("object_id");
+            String data = (String)operation.get("data");
+            switch ((String)operation.get("operation")) {
+                case "ADD_API_VERSION" -> {
+                    var version = json.readValue(data,Version.class);
+                    ids.put(key,catalog.createApiVersion(projectId,version.serviceId(),version.apiId(),version.request()).id());
+                }
+                case "ADD_CONNECTION" -> {
+                    var c = json.readValue(data,TopologyRequests.CreateConnectionRequest.class);
+                    UUID sourceApi = c.sourceApiId() == null ? null : ids.getOrDefault(c.sourceApiId(),c.sourceApiId());
+                    var request = new TopologyRequests.CreateConnectionRequest("DEV",c.sourceServiceId(),c.targetServiceId(),
+                        sourceApi,ids.getOrDefault(c.targetApiId(),c.targetApiId()),c.transportType(),c.connectionSettings(),c.mappingRules());
+                    ids.put(key,topology.addConnection(projectId,request,false).id());
+                }
+                case "REBIND_TARGET" -> topology.rebindTargetVersion(projectId,key,
+                    json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),false);
+                case "UPDATE_MAPPING" -> topology.updateConnectionMapping(projectId,key,
+                    json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class).mappingRules(),false);
+                default -> throw new IllegalStateException("Unknown draft operation");
+            }
+        }
+        persistence.flush();
+        if (!expected.equals(comparableIr(ir.build(projectId,"DEV"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Applied IR differs from the preview");
+        JsonNode result = json.valueToTree(Map.of("environment","DEV","resolvedIds",ids,"irVerified",true));
+        db.update("update change_sets set trial_result=cast(? as jsonb) where project_id=? and id=?",
+            json.writeValueAsString(result),projectId,id);
+        return result;
+    }
+
+    private JsonNode comparableIr(ru.sddp.platform.api.ApiModels.IrManifest manifest) {
+        var result = json.createArrayNode();
+        for (var service : manifest.services()) {
+            var entry = result.addObject().put("service",service.service_name()).put("external",service.is_external());
+            var connections = entry.putArray("connections");
+            service.outbound_connections().stream().map(connection -> (JsonNode)json.valueToTree(connection))
+                .sorted(Comparator.comparing(JsonNode::toString)).forEach(connections::add);
+        }
+        return result;
+    }
+
     @PostMapping("/change-sets/{id}/operations")
     @Transactional
     public Object propose(@PathVariable UUID projectId, @PathVariable UUID id,
                           @Valid @RequestBody Operation op) {
         lock(projectId,id);
+        requireDraft(projectId,id);
         if (java.util.stream.Stream.of(op.rebind(),op.mapping(),op.connection(),op.version())
                 .filter(Objects::nonNull).count()!=1) throw new IllegalArgumentException("Expected one operation");
         var base = db.queryForMap("""
@@ -230,6 +333,7 @@ public class ChangeSetController {
     @Transactional
     public void discard(@PathVariable UUID projectId,@PathVariable UUID id,@PathVariable UUID connectionId) {
         lock(projectId,id);
+        requireDraft(projectId,id);
         if (Boolean.TRUE.equals(db.queryForObject("""
             select exists(select 1 from change_operations where project_id=? and change_set_id=?
                 and operation='ADD_CONNECTION' and cast(? as text) in (proposed->>'sourceApiId',proposed->>'targetApiId'))

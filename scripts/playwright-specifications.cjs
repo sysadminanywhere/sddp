@@ -135,6 +135,15 @@ const assert = require('node:assert/strict');
     await page.evaluate(id=>window.dispatchEvent(new CustomEvent('sddp:graph-edge-click',{detail:{id}})),liveEdge.id);
     await page.getByRole('link',{name:'Describe connection in RFC'}).click();
     await page.waitForFunction(()=>document.querySelector('#title')?.value==='Orders → Billing');
+    await page.getByRole('button',{name:'RFC-204',exact:true}).click();
+    await page.getByRole('textbox',{name:'Requirement ID'}).fill('REQ-001');
+    await page.getByRole('button',{name:'Link connection to requirement'}).click();
+    await page.getByText('Requirement linked').waitFor();
+    await page.goto('/graph.html?projectId='+project+'&environment=DEV');
+    await page.locator('#graph .react-flow__edge').first().waitFor({state:'attached'});
+    await page.evaluate(id=>window.dispatchEvent(new CustomEvent('sddp:graph-edge-click',{detail:{id}})),liveEdge.id);
+    await page.getByRole('link',{name:'REQ-001 · RFC-204'}).click();
+    await page.locator('#workspace #name').getByText('RFC-204').waitFor();
     console.log('Feature RFC browser flow passed');
   } finally {
     if (project) await page.request.delete(api+'/'+project);

@@ -396,6 +396,33 @@
       $('compare').disabled = true;
       await baselines();
       $('workspace').hidden = false;
+      const previousLink = document.getElementById('requirement-link');
+      previousLink?.remove();
+      const connection = new URLSearchParams(location.search).get('connection');
+      if (connection && !old) {
+        const form = document.createElement('form');
+        form.id = 'requirement-link';
+        form.className = 'button-row';
+        const field = document.createElement('input');
+        field.required = true;
+        field.pattern = '[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}';
+        field.placeholder = 'REQ-001';
+        field.setAttribute('aria-label',tr('Requirement ID','ID требования'));
+        const submit = document.createElement('button');
+        submit.textContent = tr('Link connection to requirement','Связать с требованием');
+        form.onsubmit = async event => {
+          event.preventDefault();
+          submit.disabled = true;
+          try {
+            await request(url+'/connection-requirements',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({connectionId:connection,requirementKey:field.value})});
+            feedback(tr('Requirement linked','Требование привязано'));
+          } catch (e) { feedback(e.message); }
+          finally { submit.disabled = false; }
+        };
+        form.append(field,submit);
+        $('workspace').prepend(form);
+      }
       feedback(old ? tr('Read only. Latest changes below each block.', 'Только чтение. Под блоками показаны отличия последней версии.') : saved);
     } catch (e) { feedback(e.message); }
     finally { loading = false; $('fields').inert = false; }
@@ -458,6 +485,8 @@
     $('submit').textContent = tr('Create','Создать');
     $('submit').disabled = false;
     const connection = new URLSearchParams(location.search).get('connection');
+    const specification = new URLSearchParams(location.search).get('specification');
+    if (specification && /^[0-9a-f-]{36}$/i.test(specification)) open(specification);
     if (connection) window.SDDP.api(projectBase()+'/topology?environment='+encodeURIComponent(window.SDDP.state.environment))
       .then(graph=>{
         const edge = graph.edges.find(item=>item.id===connection);

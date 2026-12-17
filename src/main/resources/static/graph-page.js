@@ -220,6 +220,21 @@
       link.href = '/specifications.html?'+params;
       link.textContent = document.documentElement.lang === 'ru' ? 'Описать связь в RFC' : 'Describe connection in RFC';
       byId('selectedConnection').append(link);
+      api(projectBase()+'/connections/'+edge.id+'/requirements').then(requirements=>{
+        if (!link.isConnected) return;
+        const list = document.createElement('ul');
+        for (const requirement of requirements) {
+          const item = document.createElement('li');
+          const reference = document.createElement('a');
+          const target = new URLSearchParams(params);
+          target.set('specification',requirement.spec_id);
+          reference.href = '/specifications.html?'+target;
+          reference.textContent = requirement.requirement_key+' · '+requirement.title;
+          item.append(reference);
+          list.append(item);
+        }
+        link.after(list);
+      }).catch(()=>{});
     }
   }
 
