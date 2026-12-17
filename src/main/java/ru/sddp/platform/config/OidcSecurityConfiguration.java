@@ -38,7 +38,11 @@ public class OidcSecurityConfiguration {
 
     @Bean
     SecurityFilterChain oidcSecurityFilterChain(HttpSecurity http, ProjectAccessPolicy projectAccess,
-                                                ObjectProvider<ClientRegistrationRepository> clients) throws Exception {
+                                                ObjectProvider<ClientRegistrationRepository> clients,
+                                                ObjectProvider<org.springframework.jdbc.core.JdbcTemplate> jdbc,
+                                                ObjectProvider<org.springframework.security.oauth2.jwt.JwtDecoder> decoders,
+                                                @org.springframework.beans.factory.annotation.Value("${sddp.security.oidc.issuer-uri:}")
+                                                String issuer) throws Exception {
         AuthorizationManager<RequestAuthorizationContext> projectAuthorization = (authentication, context) ->
             new AuthorizationDecision(projectAccess.isAllowed(authentication.get(), context.getRequest().getRequestURI(),
                 context.getRequest().getMethod()));
@@ -76,8 +80,7 @@ public class OidcSecurityConfiguration {
                             throws jakarta.servlet.ServletException,java.io.IOException {
                         var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
                         if (context.getAuthentication() != null && context.getAuthentication().getPrincipal() instanceof OidcUser user
-                            && (user.getIdToken().getExpiresAt() == null
-                                || !user.getIdToken().getExpiresAt().isAfter(java.time.Instant.now()))) {
+                            && invalidSession(user,jdbc.getIfAvailable())) {
                             var session = request.getSession(false);
                             if (session != null) session.invalidate();
                             org.springframework.security.core.context.SecurityContextHolder.clearContext();
@@ -92,14 +95,27 @@ public class OidcSecurityConfiguration {
                 .requestMatchers("/actuator/health", "/actuator/info").permitAll()
                 .requestMatchers("/session", "/oauth2/authorization/*", "/login/oauth2/code/*").permitAll()
                 .requestMatchers("/actuator/metrics/**").hasRole("SDDP_ADMIN")
+                .requestMatchers("/api/v1/browser-sessions/**").hasRole("SDDP_ADMIN")
                 .requestMatchers(HttpMethod.GET,"/api/v1/projects").authenticated()
                 .requestMatchers("/api/v1/projects", "/api/v1/projects/import").hasRole("SDDP_ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/v1/codegen/generate", "/api/v1/codegen/artifact").hasRole("SDDP_ADMIN")
                 .requestMatchers("/api/v1/projects/*").access(projectAuthorization)
                 .requestMatchers("/api/v1/projects/*/**").access(projectAuthorization)
                 .anyRequest().authenticated())
-            .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
+            .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())
+                .decoder(decoders.getIfAvailable(() -> org.springframework.security.oauth2.jwt.JwtDecoders.fromIssuerLocation(issuer)))));
         return http.build();
+    }
+
+    private boolean invalidSession(OidcUser user,org.springframework.jdbc.core.JdbcTemplate db) {
+        var token = user.getIdToken();
+        if (token.getExpiresAt()==null || !token.getExpiresAt().isAfter(java.time.Instant.now())) return true;
+        if (db==null) return false;
+        if (token.getIssuedAt()==null || token.getIssuer()==null) return true;
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from browser_session_revocations
+                where issuer=? and subject=? and revoked_at>=?)
+            """,Boolean.class,token.getIssuer().toString(),user.getSubject(),java.sql.Timestamp.from(token.getIssuedAt())));
     }
 
     private Converter<Jwt, ? extends AbstractAuthenticationToken> jwtAuthenticationConverter() {

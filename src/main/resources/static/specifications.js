@@ -7,6 +7,7 @@
   const failed = tr('Request failed. Export local edits before reloading.', 'Ошибка запроса. Перед перезагрузкой выгрузите локальные изменения.');
   const saved = tr('Saved', 'Сохранено');
   let baseDocument;
+  let accessLost = false;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
   const endpoint = () => base + '/' + spec.id;
   const confirmDiscard = () => !dirty || confirm(tr('Discard unsaved edits?', 'Отменить несохранённые изменения?'));
@@ -58,13 +59,17 @@
   }
 
   async function save() {
-    if (!dirty || saving || loading) return;
+    if (!dirty || saving || loading || accessLost) return;
     saving = true;
     const body = JSON.stringify(spec.document);
     try {
       const result = await window.SDDP.sessionFetch(endpoint(), {
         method:'PATCH', body, headers:{'Content-Type':'application/json','If-Match':etag}
       });
+      if (result.status===401 || result.status===403) {
+        stopEditing();
+        return;
+      }
       if (result.status === 412) {
         const fresh = await request(endpoint());
         const latest = await fresh.json();
@@ -85,6 +90,43 @@
     } catch { feedback(failed); }
     finally { saving = false; }
   }
+
+  function stopEditing() {
+    accessLost = true;
+    clearTimeout(timer);
+    $('fields').inert = true;
+    $('architecture-panel').inert = true;
+    $('submit').disabled = true;
+    const form = $('requirement-link');
+    if (form) form.inert = true;
+    feedback(tr('Access ended. Export unsaved text or sign in again.',
+      'Доступ завершён. Выгрузите несохранённый текст или войдите снова.'));
+  }
+
+  async function synchronize() {
+    if (!spec || loading || saving || accessLost) return;
+    const current = spec;
+    const startTag = etag;
+    try {
+      const response = await window.SDDP.sessionFetch(endpoint(),{headers:{'If-None-Match':startTag}});
+      if (spec!==current || etag!==startTag || saving || loading || accessLost) return;
+      if (response.status===401 || response.status===403) { stopEditing(); return; }
+      if (!response.ok || response.headers.get('etag')===startTag || dirty || compared) return;
+      const latest = await response.json();
+      if (spec!==current || etag!==startTag || saving || loading || accessLost || dirty || compared) return;
+      spec = latest;
+      baseDocument = structuredClone(latest.document);
+      etag = response.headers.get('etag');
+      $('versions').prepend(new Option('v'+latest.version,latest.version,true,true));
+      draw();
+      feedback(tr('Updated from another session','Получена редакция другого сеанса'));
+    } catch { /* Retry on the next poll and retain local edits. */ }
+  }
+  async function syncLoop() {
+    await synchronize();
+    if (!accessLost) setTimeout(syncLoop,1500);
+  }
+  setTimeout(syncLoop,1500);
 
   function offerMerge(latest, nextTag) {
     const active = spec;
@@ -506,6 +548,7 @@
   };
 
   async function open(id, version) {
+    if (accessLost) return;
     if (saving || loading || !confirmDiscard()) {
       if (spec) $('versions').value = spec.version;
       return;

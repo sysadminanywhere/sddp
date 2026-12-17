@@ -86,6 +86,10 @@ With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.
 
+Administrators can revoke browser sessions for the configured issuer with `POST /api/v1/browser-sessions/revoke` and a JSON `subject` matching the ID token's `sub`. Open RFC editors detect revocation on their next request and keep unsaved text available for export. The editor checks for saved revisions every 1.5 seconds and shows a merge option after concurrent edits to independent blocks.
+
+The local browser acceptance fixture uses `node scripts/oidc-test-provider.mjs` on port 18745 and SDDP on port 18746 with issuer `http://127.0.0.1:18745`, client ID `sddp-test`, and client secret `fixture`. Enable OIDC, browser sign-in and specifications on a disposable database, then run `node scripts/playwright-oidc-collaboration.cjs` with Playwright installed.
+
 For a connection whose target operation has multiple versions, compare an unchanged baseline and select **Propose version**. This saves a draft rebind against that baseline. The live connection and snapshot remain unchanged. Use **Discard proposal** to remove a draft. Applying and rebasing proposals are pending.
 
 The editor is disabled by default. Flyway still applies V9–V11. Documents belong to the project and are deleted with it. Snapshot v1 only transfers topology. Use a database backup to preserve revision history. Personal approvals and real-time co-editing are pending.
