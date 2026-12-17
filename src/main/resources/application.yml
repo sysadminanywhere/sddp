@@ -26,6 +26,13 @@ management:
       exposure:
         include: health,info,metrics
 sddp:
+  mcp:
+    server-enabled: ${SDDP_MCP_SERVER_ENABLED:false}
+    endpoint: ${SDDP_MCP_ENDPOINT:}
+    project: ${SDDP_MCP_PROJECT:}
+    repository: ${SDDP_MCP_REPOSITORY:}
+    path-prefix: ${SDDP_MCP_PATH_PREFIX:}
+    token: ${SDDP_MCP_TOKEN:}
   ai:
     mode: ${SDDP_AI_MODE:DISABLED}
     endpoint: ${SDDP_AI_ENDPOINT:}

@@ -18,7 +18,8 @@ public class ProjectAccessPolicy {
         if (parts.length < 5) return false;
         String resource = parts.length > 5 ? parts[5] : "";
         boolean read = List.of("GET","HEAD","OPTIONS").contains(method)
-            || ("POST".equals(method) && parts.length == 6 && List.of("ir","snapshot").contains(resource));
+            || ("POST".equals(method) && parts.length == 6 && List.of("ir","snapshot","mcp").contains(resource))
+            || ("POST".equals(method) && "rfc-reviews".equals(resource) && parts.length==8 && "decisions".equals(parts[7]));
         String permission = "read";
         if (!read) {
             permission = "specifications".equals(resource) && (parts.length < 8 || !"change-sets".equals(parts[7]))

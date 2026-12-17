@@ -21,6 +21,14 @@ createServer(async (req,res)=>{
     id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['client_secret_basic']
   });
   if (url.pathname==='/jwks') return json({keys:[jwk]});
+  if (url.pathname==='/fixture-token') {
+    const now=Math.floor(Date.now()/1000);
+    const subject=url.searchParams.get('subject') || 'fixture-user';
+    const project=url.searchParams.get('project');
+    const approval=url.searchParams.get('approval');
+    const claims=project ? {project_permissions:{[project]:['read',approval]}} : {roles:['SDDP_ADMIN']};
+    return json({token:token({iss:issuer,aud:'sddp-test',sub:subject,iat:now,exp:now+300,...claims})});
+  }
   if (url.pathname==='/authorize') {
     const callback = url.searchParams.get('redirect_uri');
     if (callback!==app+'/login/oauth2/code/sddp' || url.searchParams.get('client_id')!=='sddp-test')

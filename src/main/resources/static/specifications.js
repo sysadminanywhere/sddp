@@ -8,6 +8,7 @@
   const saved = tr('Saved', 'Сохранено');
   let baseDocument;
   let healthReport;
+  let aiRequest;
   let accessLost = false;
   let liveEditor = null;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
@@ -276,7 +277,40 @@
         'Типовые шаблоны учётных данных и email скрываются. Проверьте сохранённый блок перед отправкой.');
       $('ai-destination').append(notice);
     }
-    if (provider.mode==='DISABLED') return;
+    const sourceControls=document.createElement('div');
+    if (result.mcpSource) {
+      sourceControls.className='button-row';
+      const commit=document.createElement('input');
+      commit.setAttribute('aria-label',tr('Commit SHA','SHA коммита'));
+      commit.placeholder=tr('Commit SHA','SHA коммита');
+      commit.maxLength=40;
+      const path=document.createElement('input');
+      path.setAttribute('aria-label',tr('Repository file','Файл репозитория'));
+      path.placeholder=tr('Repository file','Файл репозитория');
+      path.maxLength=240;
+      const read=document.createElement('button');
+      read.textContent=tr('Read MCP source','Прочитать источник MCP');
+      read.onclick=async ()=>{
+        read.disabled=true;
+        try {
+          const value=await (await request(endpoint()+'/mcp-source',{method:'POST',
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({commit:commit.value,path:path.value})
+          })).json();
+          if (spec!==active || accessLost) return;
+          const reference=document.createElement('p');
+          reference.textContent=value.repository+' · '+value.commit+' · '+value.path;
+          const text=document.createElement('pre');
+          text.textContent=value.text;
+          $('ai-preview').replaceChildren(reference,text);
+        } catch(e) { feedback(e.message); }
+        finally { read.disabled=false; }
+      };
+      sourceControls.append(commit,path,read);
+    }
+    if (provider.mode==='DISABLED') {
+      $('ai-form').replaceChildren(sourceControls);
+      return;
+    }
     const blocks=document.createElement('select');
     blocks.setAttribute('aria-label',tr('Block for AI','Блок для AI'));
     for (const [index,block] of spec.document.blocks.entries())
@@ -296,12 +330,44 @@
       run.disabled=true;
       const preview=$('ai-preview');
       preview.replaceChildren();
+      const abort=new AbortController();
+      aiRequest=abort;
+      const ghost=document.createElement('pre');
+      ghost.className='hint';
+      ghost.dataset.aiGhost='';
+      const cancel=document.createElement('button');
+      cancel.textContent=tr('Cancel preview','Отменить предпросмотр');
+      cancel.onclick=()=>abort.abort();
+      preview.append(ghost,cancel);
       try {
-        const proposal=await (await request(endpoint()+'/ai-proposals',{method:'POST',
+        const response=await request(endpoint()+'/ai-stream',{method:'POST',signal:abort.signal,
           headers:{'Content-Type':'application/json'},body:JSON.stringify({
             revision,block,skill:selected.key,version:selected.version,allowRemote:provider.mode==='REMOTE'
-          })})).json();
+          })});
+        let proposal;
+        const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending='';
+        try {
+          while (true) {
+            const chunk=await reader.read();
+            if (chunk.done) break;
+            pending+=chunk.value;
+            let end;
+            while ((end=pending.indexOf('\n\n'))>=0) {
+              const frame=pending.slice(0,end).split('\n');
+              pending=pending.slice(end+2);
+              const event=frame.find(line=>line.startsWith('event: '))?.slice(7);
+              const data=frame.find(line=>line.startsWith('data: '))?.slice(6);
+              if (!data) continue;
+              if (event==='delta') ghost.append(JSON.parse(data));
+              if (event==='proposal') proposal=JSON.parse(data);
+              if (event==='failed') throw Error(JSON.parse(data).message);
+            }
+          }
+        } finally { await reader.cancel().catch(()=>{}); }
         if (spec!==active || accessLost) return;
+        if (!proposal) throw Error(tr('AI preview ended before completion.','Предпросмотр AI прервался до завершения.'));
+        preview.replaceChildren();
         const replacement=document.createElement('textarea');
         replacement.setAttribute('aria-label',tr('AI proposed Markdown','Markdown от AI'));
         replacement.value=proposal.markdown;
@@ -323,8 +389,15 @@
         reject.textContent=tr('Discard AI proposal','Отменить предложение AI');
         reject.onclick=()=>preview.replaceChildren();
         preview.append(info,replacement,accept,reject);
-      } catch (e) { feedback(e.message); }
-      finally { run.disabled=false; }
+      } catch (e) {
+        if (aiRequest===abort) {
+          preview.replaceChildren();
+          if (!abort.signal.aborted) feedback(e.message);
+        }
+      } finally {
+        if (aiRequest===abort) aiRequest=undefined;
+        run.disabled=false;
+      }
     };
     const history=document.createElement('button');
     history.textContent=tr('AI run history','История запусков AI');
@@ -342,7 +415,7 @@
         $('ai-preview').replaceChildren(list);
       } catch (e) { feedback(e.message); }
     };
-    $('ai-form').replaceChildren(blocks,skill,run,history);
+    $('ai-form').replaceChildren(blocks,skill,run,history,sourceControls);
   }
   $('mode').onclick = () => { rich = !rich; draw(); };
 
@@ -1011,6 +1084,7 @@
       const history = await (await request(url + '/revisions')).json();
       const old = version && Number(version) !== latest.version;
       spec = old ? await (await request(url + '?version=' + version)).json() : latest;
+      aiRequest?.abort();
       healthReport=undefined;
       $('ai-tools').hidden=true;
       $('ai-form').replaceChildren();

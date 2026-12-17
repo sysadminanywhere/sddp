@@ -11,6 +11,8 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.sddp.platform.service.ResourceNotFoundException;
 import ru.sddp.platform.service.RfcAiProvider;
 import ru.sddp.platform.service.AiContextFilter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+import tools.jackson.databind.ObjectMapper;
 
 @RestController
 @RequestMapping("/api/v1/projects/{projectId}/specifications")
@@ -22,17 +24,38 @@ public class RfcAiController {
     public record Proposal(UUID run,UUID block,long revision,String skill,int version,String markdown,int redactions) {}
     private final JdbcTemplate db;
     private final RfcAiProvider provider;
+    private final ObjectMapper json;
+    private final ru.sddp.platform.service.RfcMcpClient mcp;
 
-    public RfcAiController(JdbcTemplate db,RfcAiProvider provider) {
+    public RfcAiController(JdbcTemplate db,RfcAiProvider provider,ObjectMapper json,ru.sddp.platform.service.RfcMcpClient mcp) {
         this.db=db;
         this.provider=provider;
+        this.json=json;
+        this.mcp=mcp;
+    }
+
+    public record SourceRequest(@Pattern(regexp="[0-9a-f]{40}") @NotNull String commit,
+                                @NotBlank @Size(max=240) String path) {}
+
+    @PostMapping("/{id}/mcp-source")
+    public ru.sddp.platform.service.RfcMcpClient.Source source(@PathVariable UUID projectId,@PathVariable UUID id,
+            @Valid @RequestBody SourceRequest source) {
+        if (!mcp.available(projectId) || db.queryForList(
+                "select id from specifications where project_id=? and id=?",UUID.class,projectId,id).isEmpty())
+            throw new ResourceNotFoundException("MCP source is not enabled for this RFC");
+        try {
+            return mcp.read(projectId,source.commit(),source.path());
+        } catch (IllegalStateException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"MCP repository source unavailable");
+        }
     }
 
     @GetMapping("/ai-skills")
     public Map<String,Object> skills(@PathVariable UUID projectId) {
         if (db.queryForList("select id from projects where id=?",UUID.class,projectId).isEmpty())
             throw new ResourceNotFoundException("Project not found");
-        return Map.of("provider",provider.status(),"contextFilter",provider.status().mode()==RfcAiProvider.Mode.REMOTE
+        return Map.of("provider",provider.status(),"mcpSource",mcp.available(projectId),
+            "contextFilter",provider.status().mode()==RfcAiProvider.Mode.REMOTE
             ? "KNOWN_SECRET_PATTERNS_AND_EMAIL" : "NONE","skills",db.query("""
             select skill_key,version,title from ai_skill_versions order by skill_key,version desc
             """,(row,index)->new Skill(row.getString(1),row.getInt(2),row.getString(3))));
@@ -50,6 +73,45 @@ public class RfcAiController {
 
     @PostMapping("/{id}/ai-proposals")
     public Proposal propose(@PathVariable UUID projectId,@PathVariable UUID id,@Valid @RequestBody Request request) {
+        return generate(projectId,id,request,prepare(projectId,id,request),null);
+    }
+
+    @PostMapping(value="/{id}/ai-stream",produces="text/event-stream")
+    public org.springframework.http.ResponseEntity<StreamingResponseBody> stream(
+            @PathVariable UUID projectId,@PathVariable UUID id,@Valid @RequestBody Request request,
+            jakarta.servlet.http.HttpServletResponse servletResponse) {
+        var prepared=prepare(projectId,id,request);
+        StreamingResponseBody stream=output->{
+            java.util.function.BiConsumer<String,Object> send=(event,value)->{
+                try {
+                    output.write(("event: "+event+"\ndata: "+json.writeValueAsString(value)+"\n\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    output.flush();
+                    servletResponse.flushBuffer();
+                } catch (java.io.IOException ex) { throw new java.io.UncheckedIOException(ex); }
+            };
+            try {
+                // Padding keeps intermediaries with small initial buffers from
+                // holding the response until the model has completed.
+                output.write((":"+ " ".repeat(2048)+"\n\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                send.accept("ready",Map.of("run",prepared.run()));
+                var result=generate(projectId,id,request,prepared,piece->send.accept("delta",piece));
+                send.accept("proposal",result);
+            } catch (java.io.UncheckedIOException ex) {
+                recordStatus(projectId,prepared.run(),"FAILED");
+            } catch (ResponseStatusException ex) {
+                try { send.accept("failed",Map.of("message",ex.getReason())); }
+                catch (java.io.UncheckedIOException ignored) { /* Browser canceled or disconnected. */ }
+            }
+        };
+        return org.springframework.http.ResponseEntity.ok().contentType(org.springframework.http.MediaType.TEXT_EVENT_STREAM)
+            .header("Cache-Control","no-store")
+            .header("X-Accel-Buffering","no").body(stream);
+    }
+
+    private record Prepared(UUID run,String instruction,AiContextFilter.Filtered context) {}
+
+    private Prepared prepare(UUID projectId,UUID id,Request request) {
         var mode=provider.status().mode();
         if (mode==RfcAiProvider.Mode.DISABLED)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"AI provider is disabled");
@@ -74,9 +136,15 @@ public class RfcAiController {
                 provider_mode,provider_model,redactions,status) values (?,?,?,?,?,?,?,?,?,?,'RUNNING')
             """,run,projectId,id,request.revision(),request.block(),request.skill(),request.version(),
             mode.name(),provider.status().model(),context.matches());
+        return new Prepared(run,skill.getFirst(),context);
+    }
+
+    private Proposal generate(UUID projectId,UUID id,Request request,Prepared prepared,
+                              java.util.function.Consumer<String> delta) {
+        UUID run=prepared.run();
         String markdown;
         try {
-            markdown=provider.propose(skill.getFirst(),context.markdown());
+            markdown=provider.propose(prepared.instruction(),prepared.context().markdown(),delta);
         } catch (IllegalStateException ex) {
             recordStatus(projectId,run,"FAILED");
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"AI provider did not return a usable proposal");
@@ -87,7 +155,7 @@ public class RfcAiController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"The RFC changed while AI was processing");
         }
         recordStatus(projectId,run,"PREVIEW");
-        return new Proposal(run,request.block(),request.revision(),request.skill(),request.version(),markdown,context.matches());
+        return new Proposal(run,request.block(),request.revision(),request.skill(),request.version(),markdown,prepared.context().matches());
     }
 
     private void recordStatus(UUID projectId,UUID run,String status) {

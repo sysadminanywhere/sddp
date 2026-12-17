@@ -90,6 +90,12 @@ RFC AI uses an OpenAI-compatible Chat Completions endpoint. Set `SDDP_AI_MODE` t
 
 Remote mode redacts email addresses and known credential patterns. Review the saved block for other sensitive material before sending. The run history records the RFC revision, block ID, skill version, provider and status. Prompt and response text are excluded from the history.
 
+The RFC editor streams AI output into a preview over SSE. Cancel closes the browser request. Accept becomes available once the provider finishes and SDDP verifies the revision.
+
+For repository lookup, set `SDDP_MCP_ENDPOINT` to an HTTPS Streamable HTTP endpoint that supports JSON responses and the `read_file` tool. Set `SDDP_MCP_PROJECT` to the project UUID, `SDDP_MCP_REPOSITORY` to the repository name, and `SDDP_MCP_PATH_PREFIX` to a directory such as `docs/`. Use `SDDP_MCP_TOKEN` if required. The RFC editor requires the full commit SHA and displays the file and its source. Enable `SDDP_MCP_SERVER_ENABLED=true` with OIDC for the read-only `/api/v1/projects/{projectId}/mcp` endpoint. Its `get_approved_rfc` tool returns only approved RFC revisions.
+
+Submit an RFC review through `POST /api/v1/projects/{projectId}/rfc-reviews`. Use the project permissions `approve-analyst` and `approve-tech-lead` for two distinct OIDC identities with project read access. Reviews are tied to the candidate hash. A graph change requires a fresh review.
+
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.

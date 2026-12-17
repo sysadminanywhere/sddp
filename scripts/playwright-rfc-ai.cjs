@@ -7,14 +7,24 @@ const {chromium} = require('playwright');
   assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
   const requests=[];
   let nextResponse;
+  let releaseFirstStream;
+  let firstStream=new Promise(resolve=>{ releaseFirstStream=resolve; });
   const provider=createServer(async (req,res)=>{
     let data='';
     for await (const chunk of req) data+=chunk;
-    requests.push(JSON.parse(data));
+    const request=JSON.parse(data);
+    requests.push(request);
     if (nextResponse) {
       const fixture=nextResponse;
       nextResponse=undefined;
       await fixture(res);
+      return;
+    }
+    if (request.stream) {
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      res.write('data: '+JSON.stringify({choices:[{delta:{content:'## Proposed '}}]})+'\n\n');
+      if (firstStream) { const wait=firstStream; firstStream=null; await wait; }
+      res.end('data: '+JSON.stringify({choices:[{delta:{content:'requirement'}}]})+'\n\ndata: [DONE]\n\n');
       return;
     }
     res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
@@ -38,6 +48,10 @@ const {chromium} = require('playwright');
     await page.getByText('LOCAL · 127.0.0.1:18752 · fixture').waitFor();
     await page.getByRole('combobox',{name:'AI skill version'}).selectOption({label:'Draft OpenAPI · v1'});
     await page.getByRole('button',{name:'Generate proposal'}).click();
+    try {
+      await page.waitForFunction(()=>document.querySelector('[data-ai-ghost]')?.textContent==='## Proposed ');
+      assert.equal(await page.getByRole('button',{name:'Accept AI proposal'}).count(),0);
+    } finally { releaseFirstStream(); }
     const proposal=page.getByRole('textbox',{name:'AI proposed Markdown'});
     await proposal.waitFor();
     assert.equal(await proposal.inputValue(),'## Proposed requirement');
@@ -55,9 +69,10 @@ const {chromium} = require('playwright');
     assert.equal(accepted.document.blocks[0].markdown,'## Proposed requirement');
     assert.deepEqual(accepted.document.blocks.slice(1),spec.document.blocks.slice(1));
     nextResponse=res=>res.writeHead(503).end('offline');
-    const failed=page.waitForResponse(response=>response.url().endsWith('/ai-proposals'));
+    const failed=page.waitForResponse(response=>response.url().endsWith('/ai-stream'));
     await page.getByRole('button',{name:'Generate proposal'}).click();
-    assert.equal((await failed).status(),502);
+    assert.equal((await failed).status(),200);
+    await page.getByText('AI provider did not return a usable proposal',{exact:false}).waitFor();
     await page.getByRole('button',{name:'AI run history'}).click();
     await page.locator('#ai-preview').getByText(/draft-openapi v1 .*FAILED/).waitFor();
     const stale=await page.request.post(route+'/ai-proposals',{data:{block:spec.document.blocks[0].id,
