@@ -252,6 +252,7 @@
     const overlays = new Map();
     const peers = new Map();
     let selection;
+    let replyingTo;
     const presence=document.createElement('ul');
     presence.setAttribute('aria-label',tr('Participants','Участники'));
     const discussions=document.createElement('div');
@@ -259,6 +260,14 @@
     const note=document.createElement('textarea');
     note.setAttribute('aria-label',tr('Discussion text','Текст обсуждения'));
     note.maxLength=8000;
+    const pointer=document.createElement('input');
+    pointer.setAttribute('aria-label','JSON Pointer');
+    pointer.placeholder='/properties/amount';
+    pointer.maxLength=512;
+    const cancelReply=document.createElement('button');
+    cancelReply.textContent=tr('Cancel reply','Отменить ответ');
+    cancelReply.hidden=true;
+    cancelReply.onclick=()=>{ replyingTo=null; cancelReply.hidden=true; };
     const checkpoint = $('collaboration-save');
     editors.forEach(editor=>editor.destroy());
     editors = [];
@@ -295,20 +304,24 @@
     }));
     $('fields').prepend(presence);
     $('fields').append(controls,discussions);
-    controls.append(note);
+    controls.append(note,pointer,cancelReply);
     for (const [state,en,ru] of [['comment','Add comment','Добавить комментарий'],['pending','Suggest edit','Предложить правку']]) {
       const button=document.createElement('button');
       button.textContent=tr(en,ru);
       button.onclick=()=>{
-        if (!selection || !note.value.trim() || (state==='pending' && selection.start===selection.end)) {
+        if ((!selection && !replyingTo) || !note.value.trim()
+            || (state==='pending' && (replyingTo || pointer.value || selection.start===selection.end))) {
           feedback(tr('Select text and enter a comment or suggested replacement.',
             'Выделите фрагмент и введите комментарий или предлагаемый текст.'));
           return;
         }
-        if (liveEditor.addDiscussion(selection.block,selection.start,selection.end,note.value,state)) {
+        const anchor=replyingTo ?? selection;
+        if (liveEditor.addDiscussion(anchor.block,anchor.start,anchor.end,note.value,state,pointer.value,replyingTo?.id)) {
           note.value='';
+          pointer.value='';
+          cancelReply.click();
           checkpoint.disabled=true;
-        }
+        } else feedback(tr('The discussion anchor could not be resolved.','Не удалось найти выбранный фрагмент.'));
       };
       controls.append(button);
     }
@@ -355,11 +368,12 @@
       mirror.remove();
     }
     const showDiscussions = () => {
-      discussions.replaceChildren(...liveEditor.discussions().map(item=>{
+      const entries=liveEditor.discussions();
+      const cards=new Map(entries.map(item=>{
         const box=document.createElement('section');
         box.className='card';
         const paragraph=document.createElement('p');
-        paragraph.textContent=item.state+' · '+item.text;
+        paragraph.textContent=item.state+' · '+item.text+(item.pointer ? ' · '+item.pointer : '');
         box.append(paragraph);
         const select=document.createElement('button');
         select.textContent=item.attached ? tr('Select anchor','Перейти к фрагменту') : tr('Anchor changed','Фрагмент изменён');
@@ -369,6 +383,10 @@
           if (area) { area.focus(); area.setSelectionRange(item.start,item.end); }
         };
         box.append(select);
+        const reply=document.createElement('button');
+        reply.textContent=tr('Reply','Ответить');
+        reply.onclick=()=>{ replyingTo=item; cancelReply.hidden=false; note.focus(); };
+        box.append(reply);
         if (item.state==='pending') {
           const replacement=document.createElement('input');
           replacement.value=item.text;
@@ -385,8 +403,15 @@
             box.append(button);
           }
         }
-        return box;
+        return [item.id,box];
       }));
+      discussions.replaceChildren();
+      for (const item of entries) {
+        const card=cards.get(item.id);
+        const parent=cards.get(item.parent);
+        if (parent && parent!==card && !card.contains(parent)) parent.append(card);
+        else discussions.append(card);
+      }
     };
     $('collaboration-start').disabled = true;
     $('mode').disabled = true;
@@ -619,6 +644,25 @@
         } catch (e) { feedback(e.message); }
       };
       mappingForm.append(suggestions);
+      const sample=document.createElement('textarea');
+      sample.setAttribute('aria-label',tr('Example input JSON','Пример входного JSON'));
+      sample.placeholder='{"rubles":12.345}';
+      const output=document.createElement('pre');
+      const preview=document.createElement('button');
+      preview.type='button';
+      preview.textContent=tr('Preview mapped JSON','Показать результат маппинга');
+      preview.onclick=async ()=>{
+        output.textContent='';
+        try {
+          const response=await request(projectBase()+'/connections/'+mappingForm.elements.edge.value+'/mapping-preview',{
+            method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+              input:JSON.parse(sample.value),mapping:JSON.parse(mappingForm.elements.mapping.value)
+            })
+          });
+          output.textContent=JSON.stringify(await response.json(),null,2);
+        } catch (e) { feedback(e.message); }
+      };
+      mappingForm.append(sample,preview,output);
     }
   }
   $('compare').onclick = async () => {

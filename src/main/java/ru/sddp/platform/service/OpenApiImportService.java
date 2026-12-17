@@ -281,7 +281,7 @@ public class OpenApiImportService {
     private Encoding parameterEncoding(JsonNode parameter, String location, Set<String> shapes) {
         var invalid = new IllegalArgumentException("Unsupported parameter serialization");
         if (parameter.path("allowReserved").asBoolean(false)) throw invalid;
-        String defaultStyle = "path".equals(location) ? "simple" : "form";
+        String defaultStyle = Set.of("path","header").contains(location) ? "simple" : "form";
         String style = parameter.path("style").asText(defaultStyle);
         boolean explode = parameter.path("explode").asBoolean("form".equals(style));
         if ("query".equals(location) && "deepObject".equals(style) && explode) {

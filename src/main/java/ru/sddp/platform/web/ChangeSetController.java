@@ -35,6 +35,8 @@ public class ChangeSetController {
     private jakarta.persistence.EntityManager persistence;
     @org.springframework.beans.factory.annotation.Value("${sddp.architecture.trial-project:}")
     private String trialProject;
+    @org.springframework.beans.factory.annotation.Value("${sddp.architecture.idempotency-project:}")
+    private String idempotencyProject;
 
     public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
                                ServiceCatalogService catalog, EnvironmentService environments,
@@ -392,6 +394,15 @@ public class ChangeSetController {
 
     public record Finding(String code,String severity,String status,String source,String recommendation) {}
 
+    public record MappingSample(@NotNull JsonNode input,@NotNull JsonNode mapping) {}
+
+    @PostMapping("/connections/{connectionId}/mapping-preview")
+    public JsonNode mappingPreview(@PathVariable UUID projectId,@PathVariable UUID connectionId,
+                                   @Valid @RequestBody MappingSample sample) {
+        topology.previewMapping(projectId,connectionId,sample.mapping());
+        return ru.sddp.platform.service.MappingPreview.evaluate(json,sample.input(),sample.mapping());
+    }
+
     @GetMapping("/connections/{connectionId}/mapping-suggestions")
     public Map<String,Object> suggestMapping(@PathVariable UUID projectId,@PathVariable UUID connectionId) {
         var rows=db.queryForList("""
@@ -444,7 +455,7 @@ public class ChangeSetController {
             new Finding("ARCHITECTURE_BASELINE","ERROR","VIOLATION","architecture","Rebase the proposals and review changes."),
             new Finding("PROJECTED_IR","INFO","NOT_CHECKED","ir","Run the checks again after rebasing."));
         try {
-            previewIr(projectId,id,environment);
+            var manifest=previewIr(projectId,id,environment);
             var findings=new ArrayList<Finding>();
             findings.add(new Finding("PROJECTED_IR","INFO","PASSED","ir",""));
             for (var row : db.queryForList("""
@@ -456,16 +467,37 @@ public class ChangeSetController {
                 """,projectId,id)) {
                 var previous=json.readTree((String)row.get("previous"));
                 var next=json.readTree((String)row.get("next"));
-                for (var issue : ru.sddp.platform.service.ContractEvolution.compare(previous.path("request_schema"),
-                        next.path("requestSchema"),previous.path("response_schema"),next.path("responseSchema"))) {
+                var issues=new ArrayList<>(ru.sddp.platform.service.ContractEvolution.compare(previous.path("request_schema"),
+                        next.path("requestSchema"),previous.path("response_schema"),next.path("responseSchema")));
+                issues.addAll(ru.sddp.platform.service.ContractEvolution.compareHttp(
+                    previous.path("http_operation"),next.path("httpOperation")));
+                for (var issue : issues) {
                     boolean review="SCHEMA_REVIEW".equals(issue.code());
                     findings.add(new Finding(issue.code(),review ? "INFO" : "WARNING",
                         review ? "NOT_CHECKED" : "VIOLATION",issue.path(),"Review compatibility before rebinding consumers."));
                 }
             }
+            if (projectId.toString().equals(idempotencyProject)) {
+                for (var service : manifest.services()) for (var connection : service.outbound_connections()) {
+                    if (!"REST".equals(connection.transport_type())) continue;
+                    for (var method : connection.methods()) {
+                        var http=method.http_operation();
+                        if (http!=null && List.of("POST","PATCH").contains(http.method()) &&
+                            http.parameters().stream().noneMatch(p->"header".equals(p.in()) && p.required()
+                                && "Idempotency-Key".equalsIgnoreCase(p.name()))) {
+                            findings.add(new Finding("IDEMPOTENCY_HEADER","WARNING","NOT_CHECKED",
+                                service.service_name()+" → "+connection.target_service_name()+" "+http.path(),
+                                "The HTTP contract does not require Idempotency-Key. Verify retry safety."));
+                        }
+                    }
+                }
+            }
             return findings;
         } catch (IllegalArgumentException ex) {
             return List.of(new Finding("PROJECTED_IR","ERROR","VIOLATION","ir",ex.getMessage()));
+        } catch (IllegalStateException ex) {
+            return List.of(new Finding("PROJECTED_IR","ERROR","EXECUTION_ERROR","ir",
+                "Check the IR schema resource and service logs before retrying."));
         }
     }
 

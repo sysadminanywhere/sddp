@@ -44,6 +44,9 @@ try {
   assert.deepEqual((await current.json()).document,results[0].ok ? doc : spec.document);
   assert.deepEqual(await (await fetch(url+'?version=1')).json(),spec);
   assert.equal((await fetch(other+'/'+spec.id)).status,404);
+  const search = await (await fetch(base+'/search?q=RFC-204')).json();
+  assert.equal(search[0].id,spec.id);
+  assert.deepEqual(await (await fetch(other+'/search?q=RFC-204')).json(),[]);
   assert.equal((await save({...doc,blocks:[doc.blocks[0],doc.blocks[0]]},current.headers.get('etag'))).status,400);
   assert.equal((await (await fetch(url+'/revisions')).json()).length,2);
   const capture = async () => {
@@ -136,6 +139,9 @@ try {
   assert.equal(impact.filter(item=>item.connection===upstreamEdge.id).length,1);
   const mappings = await (await fetch(project+'/connections/'+edge.id+'/mapping-suggestions')).json();
   assert.deepEqual(mappings.transformations,[{type:'DIRECT_COPY',from:'$.amount',to:'$.amount'}]);
+  const sample = await post('/connections/'+edge.id+'/mapping-preview',{input:{rubles:12.345},
+    mapping:{target_api:'pay v1',transformations:[{type:'RUBLES_TO_KOPECKS',from:'$.rubles',to:'$.amount'}]}});
+  assert.equal(sample.amount,1235);
   const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
   assert.equal(await remove(local),409);
   assert.equal(await remove(localEdge),204);
@@ -204,7 +210,23 @@ try {
     assert.equal(after.connections.filter(c=>c.environment==='PROD').length,0);
     assert.equal(after.connections.filter(c=>c.environment==='DEV').length,beforeApply.connections.length+1);
   }
-  console.log('RFC-204: revisions, isolation, duplicate blocks and concurrent saves passed');
+  const payments = await post('/services',{name:'Idempotent Payments',serviceType:'CORE'});
+  const imported = await post('/services/'+payments.id+'/apis/openapi/import',{
+    operations:['POST /pay'],document:{openapi:'3.0.3',info:{title:'Payments',version:'1.0'},
+      paths:{'/pay':{post:{operationId:'payWithKey',
+        parameters:[{in:'header',name:'idempotency-key',required:true,schema:{type:'string'}}],
+        responses:{'204':{description:'Paid'}}}}}}
+  });
+  await post('/connections',{environment:'DEV',sourceServiceId:source.id,targetServiceId:payments.id,
+    targetApiId:imported.created[0],transportType:'REST',
+    connectionSettings:{host:'payments',port:8080,target_endpoint:'/pay'}});
+  const transportIr = await post('/ir?environment=DEV',{});
+  const paymentMethod=transportIr.services.flatMap(service=>service.outbound_connections)
+    .find(connection=>connection.target_service_name==='Idempotent Payments').methods[0];
+  assert.equal(paymentMethod.http_operation.parameters[0].name,'Idempotency-Key');
+  const snapshotWithHeader=await post('/snapshot',{});
+  assert.equal(snapshotWithHeader.apis.find(api=>api.id===imported.created[0]).httpOperation.parameters[0].in,'header');
+  console.log('RFC-204: revisions, isolation, mapping, impact, concurrent saves and HTTP metadata passed');
 } finally {
   for (const project of created) assert.ok((await fetch(project,{method:'DELETE'})).ok);
 }

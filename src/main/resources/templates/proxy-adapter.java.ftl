@@ -92,7 +92,7 @@ public class ${client_name} {
         this.restClient = builder.requestFactory(requestFactory).baseUrl("${base_url}").build();
     }
     <#if http??>
-${methods[0].javadoc}    public ${responseDto!"Object"} ${methods[0].name}(<#if http.pathParameters?has_content>Map<String, ?> pathParameters</#if><#if http.queryParameters?has_content><#if http.pathParameters?has_content>, </#if>Map<String, ?> queryParameters</#if><#if http.hasBody><#if http.pathParameters?has_content || http.queryParameters?has_content>, </#if>${requestDto!"Object"} request</#if>) {
+${methods[0].javadoc}    public ${responseDto!"Object"} ${methods[0].name}(<#if http.pathParameters?has_content>Map<String, ?> pathParameters</#if><#if http.queryParameters?has_content><#if http.pathParameters?has_content>, </#if>Map<String, ?> queryParameters</#if><#if http.hasBody><#if http.pathParameters?has_content || http.queryParameters?has_content>, </#if>${requestDto!"Object"} request</#if><#if http.idempotency!false><#if http.pathParameters?has_content || http.queryParameters?has_content || http.hasBody>, </#if>String idempotencyKey</#if>) {
         var uri = UriComponentsBuilder.fromUriString("${base_url?j_string}").path("${target_endpoint?j_string}");
         Map<String, Object> values = new LinkedHashMap<>();
         <#list http.pathParameters as parameter>
@@ -122,7 +122,13 @@ ${methods[0].javadoc}    public ${responseDto!"Object"} ${methods[0].name}(<#if 
         <#else>
         Object payload = null;
         </#if>
-        return breaker.executeSupplier(() -> executeRequest(endpoint, payload));
+        <#if http.idempotency!false>
+        if ((idempotencyKey == null && ${http.idempotencyRequired?c}) ||
+            (idempotencyKey != null && !idempotencyKey.matches("[!-~]{1,255}"))) {
+            throw new IllegalArgumentException("Invalid Idempotency-Key");
+        }
+        </#if>
+        return breaker.executeSupplier(() -> executeRequest(endpoint, payload<#if http.idempotency!false>, idempotencyKey</#if>));
     }
 
     <#if http.pathParameters?has_content || (http.queryParameters?has_content && !http.structuredQuery)>
@@ -238,10 +244,13 @@ ${methods[0].javadoc}    public ${responseDto!"Object"} ${methods[0].name}(<#if 
     }
     </#if>
 
-    private ${responseDto!"Object"} executeRequest(URI endpoint, Object payload) {
+    private ${responseDto!"Object"} executeRequest(URI endpoint, Object payload<#if http.idempotency!false>, String idempotencyKey</#if>) {
         for (int attempt = 0;; attempt++) {
             try {
                 var request = restClient.method(HttpMethod.${http.method}).uri(endpoint);
+                <#if http.idempotency!false>
+                if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
+                </#if>
                 <#if security_jwt>
                 request.headers(headers -> headers.setBearerAuth(bearerToken));
                 </#if>
@@ -289,6 +298,16 @@ ${method.javadoc}    public Object ${method.name}(Object request) {
                     break;
                 case "HARDCODED_VALUE":
                     value = rule.get("value");
+                    break;
+                case "RUBLES_TO_KOPECKS":
+                    JsonNode amount = read(source, rule.path("from").asText());
+                    if (!amount.isNumber()) throw new IllegalArgumentException("Expected numeric ruble amount");
+                    try {
+                        value = mapper.getNodeFactory().numberNode(amount.decimalValue().movePointRight(2)
+                            .setScale(0, java.math.RoundingMode.HALF_UP).longValueExact());
+                    } catch (ArithmeticException e) {
+                        throw new IllegalArgumentException("Kopeck amount outside signed 64-bit range", e);
+                    }
                     break;
                 case "CONCATENATE":
                     List<String> parts = new ArrayList<>();

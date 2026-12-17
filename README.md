@@ -82,6 +82,8 @@ Use **Rich view** for visual editing. Switching views preserves the original Mar
 
 On an isolated test instance, set `SDDP_ARCHITECTURE_TRIAL_PROJECT` to the UUID of one disposable project. Its `POST /api/v1/projects/{projectId}/change-sets/{id}/trial-apply` endpoint accepts DEV drafts and checks the applied IR against the preview in the same transaction. An empty setting disables the endpoint.
 
+The REST generator accepts OpenAPI's string `Idempotency-Key` header and reuses the caller-provided value across retries. Set `SDDP_ARCHITECTURE_IDEMPOTENCY_PROJECT` to a project UUID to flag imported POST and PATCH operations that do not require this header. The check covers the contract, while replay behavior depends on the target service. The mapping preview accepts sample JSON and supports `RUBLES_TO_KOPECKS` with half-up rounding and a signed 64-bit result.
+
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.

@@ -69,7 +69,7 @@
                               "required": ["name", "in", "required"],
                               "properties": {
                                 "name": { "type": "string" },
-                                "in": { "enum": ["path", "query"] },
+                                "in": { "enum": ["path", "query", "header"] },
                                 "required": { "type": "boolean" }
                               }
                             }

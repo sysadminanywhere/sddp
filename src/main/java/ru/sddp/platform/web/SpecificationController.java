@@ -20,9 +20,11 @@ import tools.jackson.databind.ObjectMapper;
 public class SpecificationController {
     public record Create(@NotBlank @Size(max=240) String title, Boolean russian, String template) {}
     public record Block(@NotNull UUID id, @NotNull @Size(max=200000) String markdown) {}
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record Discussion(@NotNull UUID id,@NotNull UUID block,@Min(0) int start,@Min(0) int end,
                              @NotNull @Size(max=8000) String quote,@NotBlank @Size(max=8000) String text,
-                             @Pattern(regexp="comment|pending|accepted|rejected") @NotNull String state) {}
+                             @Pattern(regexp="comment|pending|accepted|rejected") @NotNull String state,
+                             UUID parent,@Size(max=512) @Pattern(regexp="(?:/(?:[^~/]|~[01])*)+") String pointer) {}
     public record Document(@Min(1) @Max(1) int format, @NotEmpty @Size(max=500) List<@NotNull @Valid Block> blocks,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
         @Size(max=500) List<@NotNull @Valid Discussion> discussions) {}
@@ -43,6 +45,25 @@ public class SpecificationController {
     public List<Map<String,Object>> list(@PathVariable UUID projectId) {
         projects.require(projectId);
         return db.queryForList("select id,title,version,template_version from specifications where project_id=? order by title,id", projectId);
+    }
+
+    @GetMapping("/search")
+    public List<Map<String,Object>> search(@PathVariable UUID projectId,@RequestParam String q) {
+        projects.require(projectId);
+        String query=q.strip();
+        if (query.length()<2 || query.length()>120) throw new IllegalArgumentException("Search text must be 2–120 characters");
+        return db.queryForList("""
+            select s.id,s.title,s.template_version,s.version,match.block_id,match.excerpt
+            from specifications s join spec_revisions r on r.project_id=s.project_id and r.spec_id=s.id and r.version=s.version
+            left join lateral (
+                select item->>'id' block_id,substring(item->>'markdown' from greatest(1,
+                    strpos(lower(item->>'markdown'),lower(?))-45) for 180) excerpt
+                from jsonb_array_elements(r.document->'blocks') with ordinality as blocks(item,position)
+                where strpos(lower(item->>'markdown'),lower(?))>0 order by position limit 1
+            ) match on true
+            where s.project_id=? and (match.block_id is not null or strpos(lower(s.title),lower(?))>0)
+            order by s.title,s.id limit 30
+            """,query,query,projectId,query);
     }
 
     @PostMapping
@@ -104,6 +125,7 @@ public class SpecificationController {
                                   @Valid @RequestBody Document document, Principal user) {
         if (document.blocks().stream().map(Block::id).distinct().count() != document.blocks().size())
             throw new IllegalArgumentException("Duplicate block ID");
+        validateDiscussions(document);
         var versions = db.queryForList("""
             select version from specifications where project_id=? and id=? for update
             """,Long.class,projectId,id);
@@ -120,6 +142,25 @@ public class SpecificationController {
         db.update("update specifications set version=version+1 where project_id=? and id=?",projectId,id);
         append(projectId,id,current+1,document,user);
         return read(projectId,id,current+1);
+    }
+
+    private void validateDiscussions(Document document) {
+        if (document.discussions()==null) return;
+        var index=new HashMap<UUID,Discussion>();
+        for (var item : document.discussions()) {
+            if (index.putIfAbsent(item.id(),item)!=null || item.start()>item.end())
+                throw new IllegalArgumentException("Invalid discussion anchor");
+        }
+        for (var item : document.discussions()) {
+            var seen=new HashSet<UUID>();
+            var child=item;
+            while (child.parent()!=null) {
+                var parent=index.get(child.parent());
+                if (parent==null || !parent.block().equals(item.block()) || !seen.add(parent.id()) || seen.size()>32)
+                    throw new IllegalArgumentException("Invalid discussion thread");
+                child=parent;
+            }
+        }
     }
 
     private static String tag(UUID id,long version) {

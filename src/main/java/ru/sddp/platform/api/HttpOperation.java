@@ -106,7 +106,10 @@ public record HttpOperation(String method, String path, boolean requestBody, boo
 
         public Parameter {
             if (encoding == null) encoding = Encoding.SCALAR;
-            if (name == null || name.length() > 100 || (!"path".equals(in) && !"query".equals(in))
+            if ("header".equals(in) && "Idempotency-Key".equalsIgnoreCase(name)) name="Idempotency-Key";
+            if (name == null || name.length() > 100 || (!"path".equals(in) && !"query".equals(in) && !"header".equals(in))
+                || ("header".equals(in) && (!"Idempotency-Key".equals(name) || encoding!=Encoding.SCALAR
+                    || schema==null || !"string".equals(schema.path("type").asText())))
                 || ("path".equals(in) && (!required || !name.matches(NAME) || encoding != Encoding.SCALAR))
                 || ("query".equals(in) && !QUERY_NAME.matcher(name).matches())
                 || (schema != null && !schema.isObject() && !schema.isBoolean())) {

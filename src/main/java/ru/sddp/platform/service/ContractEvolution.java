@@ -9,6 +9,44 @@ public final class ContractEvolution {
 
     public record Issue(String code,String path) {}
 
+    public static List<Issue> compareHttp(JsonNode previous, JsonNode next) {
+        var result=new ArrayList<Issue>();
+        if (previous.equals(next) || (!previous.isObject() && !next.isObject())) return result;
+        if (!previous.isObject() || !next.isObject()) return List.of(new Issue("SCHEMA_REVIEW","/http"));
+        for (String key : List.of("method","path","requestBody","bodyContentType","responseStatus")) {
+            if (!previous.path(key).equals(next.path(key))) result.add(new Issue("HTTP_OPERATION_CHANGED","/http/"+key));
+        }
+        if (!previous.path("bodyRequired").asBoolean() && next.path("bodyRequired").asBoolean())
+            result.add(new Issue("HTTP_BODY_REQUIRED","/http/bodyRequired"));
+        var old=parameters(previous);
+        var updated=parameters(next);
+        for (var entry : updated.entrySet()) {
+            var param=entry.getValue();
+            var original=old.get(entry.getKey());
+            String path="/http/parameters/"+escape(entry.getKey());
+            if (param.path("required").asBoolean() && (original==null || !original.path("required").asBoolean()))
+                result.add(new Issue("HTTP_PARAMETER_REQUIRED",path));
+            if (original!=null) {
+                if (!param.path("encoding").equals(original.path("encoding")))
+                    result.add(new Issue("HTTP_PARAMETER_ENCODING",path));
+                inspect(original.path("schema"),param.path("schema"),path+"/schema",false,result);
+            }
+        }
+        for (String key : old.keySet())
+            if (!updated.containsKey(key)) result.add(new Issue("HTTP_PARAMETER_REMOVED","/http/parameters/"+escape(key)));
+        return result;
+    }
+
+    private static Map<String,JsonNode> parameters(JsonNode operation) {
+        var result=new TreeMap<String,JsonNode>();
+        for (var parameter : operation.path("parameters")) {
+            var in=parameter.path("in").asText();
+            var name=parameter.path("name").asText();
+            result.put(in+":"+("header".equals(in) ? name.toLowerCase(Locale.ROOT) : name),parameter);
+        }
+        return result;
+    }
+
     public static List<Issue> compare(JsonNode oldRequest,JsonNode newRequest,JsonNode oldResponse,JsonNode newResponse) {
         var issues=new ArrayList<Issue>();
         inspect(node(oldRequest),node(newRequest),"/request",false,issues);

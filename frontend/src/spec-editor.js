@@ -3,6 +3,25 @@ import StarterKit from '@tiptap/starter-kit';
 import {TableKit} from '@tiptap/extension-table';
 import {Markdown} from '@tiptap/markdown';
 import * as Y from 'yjs';
+import {parseDocument,isMap,isSeq} from 'yaml';
+
+function pointerRange(markdown,pointer) {
+  if (!/^(?:\/(?:[^~/]|~[01])*)+$/.test(pointer) || pointer.length>512) return null;
+  const keys=pointer.slice(1).split('/').map(key=>key.replace(/~1/g,'/').replace(/~0/g,'~'));
+  const fence=/^```(?:yaml|yml|json)\s*\r?\n([\s\S]*?)^```\s*$/m.exec(markdown);
+  const source=fence ? fence[1] : markdown;
+  const offset=fence ? fence.index+fence[0].indexOf('\n')+1 : 0;
+  if (source.length>50000) return null;
+  const parsed=parseDocument(source,{uniqueKeys:true});
+  if (parsed.errors.length) return null;
+  let node=parsed.contents;
+  for (const key of keys) {
+    if (isMap(node)) node=node.get(key,true);
+    else if (isSeq(node) && /^(0|[1-9]\d*)$/.test(key)) node=node.get(Number(key),true);
+    else return null;
+  }
+  return node?.range ? [offset+node.range[0],offset+node.range[1]] : null;
+}
 
 export function collaborate(blocks,discussions,url,callbacks) {
   const seed = new Y.Doc();
@@ -100,19 +119,34 @@ export function collaborate(blocks,discussions,url,callbacks) {
       if (connected()) socket.send('presence:'+JSON.stringify(cursor));
     },
     cursorRange: resolve,
-    addDiscussion(block,start,end,text,state) {
+    addDiscussion(block,start,end,text,state,pointer=null,parent=null) {
       if (!connected() || notes.size>=500 || text.length>8000 || end-start>8000) return false;
+      if (parent) {
+        const root=notes.get(parent);
+        if (!root || root.block!==block || state!=='comment') return false;
+        let depth=1, cursor=root;
+        while (cursor.parent && depth<=32) { cursor=notes.get(cursor.parent); if (!cursor) return false; depth++; }
+        if (depth>32) return false;
+        const inherited=resolve(root.range);
+        if (inherited) [start,end]=inherited; else start=end=0;
+        pointer=root.pointer ?? null;
+      } else if (pointer) {
+        const offsets=pointerRange(document.getText(block).toString(),pointer);
+        if (!offsets || state!=='comment') return false;
+        [start,end]=offsets;
+      }
       const range=anchor(document,block,start,end);
       if (!range) return false;
       const id=crypto.randomUUID();
-      notes.set(id,{id,block,range,quote:document.getText(block).toString().slice(start,end),text,state});
+      notes.set(id,{id,block,range,quote:document.getText(block).toString().slice(start,end),text,state,
+        ...(pointer ? {pointer} : {}),...(parent ? {parent} : {})});
       return true;
     },
     discussions() {
       return [...notes.values()].map(({range,...item})=>{
-        const offsets=resolve(range);
+        const offsets=item.pointer ? pointerRange(document.getText(item.block).toString(),item.pointer) : resolve(range);
         const quote=offsets && document.getText(item.block).toString().slice(...offsets);
-        const attached=Boolean(offsets && (item.quote===quote || !item.quote));
+        const attached=Boolean(offsets && (item.pointer || item.quote===quote || !item.quote));
         return {...item,start:offsets?.[0] ?? 0,end:offsets?.[1] ?? 0,attached};
       });
     },
