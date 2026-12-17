@@ -68,6 +68,13 @@ public class ServiceCatalogService {
         return serviceResponse(service);
     }
 
+    @Transactional
+    public void updatePosition(UUID projectId,UUID serviceId,TopologyRequests.UpdatePositionRequest request) {
+        var service=services.lockByIdAndProjectId(serviceId,projectId)
+            .orElseThrow(()->new ResourceNotFoundException("Service not found: "+serviceId));
+        service.setPosition(request.positionX(),request.positionY());
+    }
+
     @Transactional(readOnly = true)
     public List<ApiModels.ServiceApiResponse> listApis(UUID projectId, UUID serviceId) {
         requireService(projectId, serviceId);

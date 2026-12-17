@@ -40,6 +40,13 @@ public class ServiceController {
         catalog.deleteService(projectId, serviceId);
     }
 
+    @PatchMapping("/{serviceId}/position")
+    public TopologyRequests.UpdatePositionRequest updatePosition(@PathVariable UUID projectId,@PathVariable UUID serviceId,
+                                                                  @Valid @RequestBody TopologyRequests.UpdatePositionRequest request) {
+        catalog.updatePosition(projectId,serviceId,request);
+        return request;
+    }
+
     @GetMapping("/{serviceId}/apis")
     public List<ApiModels.ServiceApiResponse> listApis(@PathVariable UUID projectId, @PathVariable UUID serviceId) {
         return catalog.listApis(projectId, serviceId);

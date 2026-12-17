@@ -66,7 +66,7 @@ async page => {
   await dialog.waitFor({ state: 'hidden' });
 
   const positionSaves = [source, target].map(service => page.waitForResponse(response =>
-    new URL(response.url()).pathname === base + '/services/' + service.id && response.request().method() === 'PUT'
+    new URL(response.url()).pathname === base + '/services/' + service.id + '/position' && response.request().method() === 'PATCH'
   ).then(receiveJson));
   await page.getByRole('button', { name: 'Auto-layout' }).click();
   const savedServices = await Promise.all(positionSaves);

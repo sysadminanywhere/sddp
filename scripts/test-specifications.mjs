@@ -100,6 +100,16 @@ try {
   assert.equal((await save(linkedRfc,currentRfc.headers.get('etag'))).status,200);
   rfcRevision++;
   const set = await capture();
+  const positions = await Promise.all([source,target].map((node,index)=>fetch(project+'/services/'+node.id+'/position',{
+    method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({positionX:40+index*100,positionY:70})
+  })));
+  assert.deepEqual(positions.map(result=>result.status),[200,200]);
+  assert.deepEqual(await positions[1].json(),{positionX:140,positionY:70});
+  const unchanged = await (await fetch(project+'/change-sets/'+set.id+'/preview')).json();
+  assert.equal(unchanged.stale,false);
+  const savedTarget = await (await fetch(project+'/services/'+target.id)).json();
+  assert.equal(savedTarget.name,'Billing');
+  assert.equal(savedTarget.positionX,140);
   const before = await post('/snapshot',{});
   const operation = {connectionId:edge.id,rebind:{expectedTargetApiId:v1.id,targetApiId:v2.id}};
   const resource = '/change-sets/'+set.id;

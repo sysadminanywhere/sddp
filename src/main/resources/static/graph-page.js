@@ -413,12 +413,9 @@
       await Promise.all(updates.map(update => {
         const service = services.find(item => item.id === update.id);
         if (!service) return Promise.resolve();
-        return api(`${projectBase()}/services/${encodeURIComponent(update.id)}`, {
-          method: 'PUT',
+        return api(`${projectBase()}/services/${encodeURIComponent(update.id)}/position`, {
+          method: 'PATCH',
           body: {
-            name: service.name,
-            serviceType: service.serviceType,
-            description: service.description,
             positionX: update.positionX,
             positionY: update.positionY,
           },
