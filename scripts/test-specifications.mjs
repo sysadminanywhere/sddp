@@ -110,6 +110,13 @@ try {
   assert.deepEqual((await diff('DEV')).proposals.map(p=>p.operation).sort(),
     ['ADD_API_VERSION','ADD_CONNECTION','UPDATE_MAPPING']);
   assert.deepEqual((await diff('PROD')).proposals.map(p=>p.id),[local]);
+  const projectIr = async environment => {
+    const response = await fetch(project+resource+'/ir?environment='+environment);
+    assert.ok(response.ok,await response.clone().text());
+    return response.json();
+  };
+  assert.match(JSON.stringify(await projectIr('DEV')),/\/v3\/payments/);
+  assert.doesNotMatch(JSON.stringify(await projectIr('PROD')),/\/v3\/payments/);
   const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
   assert.equal(await remove(local),409);
   assert.equal(await remove(localEdge),204);
@@ -119,6 +126,7 @@ try {
   await add({...draft,connectionId:secondLocal});
   await add({...newConnection,connection:{...newConnection.connection,targetApiId:secondLocal}});
   await post('/services',{name:'Unrelated',serviceType:'CORE'});
+  assert.equal((await fetch(project+resource+'/ir?environment=DEV')).status,409);
   const rebased = await post(resource+'/rebase',{});
   assert.notEqual(rebased.id,set.id);
   const rebasedPreview = await (await fetch(project+'/change-sets/'+rebased.id+'/preview')).json();

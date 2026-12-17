@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Feature RFC · SDDP</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/flow/graph.css">
   <style>
     #fields .tiptap { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
     #fields .tiptap:focus { outline: 2px solid #5096e5 }
@@ -38,6 +39,7 @@
           <button id="compare" class="secondary"></button>
         </div>
         <div id="differences" aria-live="polite"></div>
+        <div id="graph" data-readonly="true" style="height: 360px" hidden></div>
       </details>
       <div id="fields" class="form section-gap"></div>
     </section>
@@ -45,6 +47,7 @@
   <script src="/i18n.js"></script>
   <script src="/common.js"></script>
   <script src="/spec-editor/editor.js"></script>
+  <script src="/flow/graph.js"></script>
   <script src="/specifications.js"></script>
 </body>
 </html>

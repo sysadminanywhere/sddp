@@ -124,7 +124,94 @@
       if (spec === active) $('differences').textContent = tr('Baseline saved.', 'База сравнения сохранена.');
     } catch (e) { feedback(e.message); }
   };
-  $('baselines').onchange = () => $('differences').replaceChildren();
+  $('baselines').onchange = () => {
+    $('differences').replaceChildren();
+    $('graph').hidden = true;
+  };
+
+  function draftForms(container, route, graph, apis, proposals, environment) {
+    const option = (value,label) => ({value,label});
+    const nodeOptions = graph.nodes.map(node=>option(node.id,node.name));
+    const nodeName = id => graph.nodes.find(n=>n.id===id)?.name ?? id;
+    const availableApis = [...apis,...proposals.filter(p=>p.operation==='ADD_API_VERSION')];
+    const apiOptions = items => items.map(api=>option(api.id,nodeName(api.serviceId)+' · '+api.name+' v'+api.version));
+    function form(title, fields, payload) {
+      const section = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = title;
+      const editor = document.createElement('form');
+      editor.className = 'form';
+      for (const [name,label,value] of fields) {
+        const wrapper = document.createElement('label');
+        wrapper.textContent = label;
+        const field = document.createElement(Array.isArray(value) ? 'select' : value?.json ? 'textarea' : 'input');
+        field.name = name;
+        if (Array.isArray(value)) value.forEach(o=>field.add(new Option(o.label,o.value)));
+        else field.value = value?.json ?? value ?? '';
+        field.required = !value?.optional;
+        wrapper.append(field);
+        editor.append(wrapper);
+      }
+      const submit = document.createElement('button');
+      submit.textContent = tr('Save proposal','Сохранить предложение');
+      editor.append(submit);
+      editor.onsubmit = async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+          await request(route+'/operations',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(payload(Object.fromEntries(new FormData(editor))))});
+          if (container.contains(editor)) $('compare').click();
+        } catch (e) { feedback(e.message); }
+        finally { submit.disabled = false; }
+      };
+      section.append(heading,editor);
+      container.append(section);
+      return editor;
+    }
+    if (apis.length) {
+      const versionForm = form(tr('New API version','Новая версия API'),[
+        ['api','API',apiOptions(apis)],['version',tr('Version','Версия'),''],
+        ['request',tr('Request schema (JSON)','Схема запроса (JSON)'),{json:'{}'}],
+        ['response',tr('Response schema (JSON)','Схема ответа (JSON)'),{json:'',optional:true}]
+      ], values=>{
+        const api = apis.find(a=>a.id===values.api);
+        return {connectionId:crypto.randomUUID(),version:{serviceId:api.serviceId,apiId:api.id,
+          request:{version:values.version,pattern:api.pattern,requestSchema:JSON.parse(values.request),
+            responseSchema:values.response ? JSON.parse(values.response) : null}}};
+      });
+      const fill = () => {
+        const api = apis.find(item=>item.id===versionForm.elements.api.value);
+        versionForm.elements.request.value = JSON.stringify(api.requestSchema,null,2);
+        versionForm.elements.response.value = api.responseSchema ? JSON.stringify(api.responseSchema,null,2) : '';
+      };
+      versionForm.elements.api.onchange = fill;
+      fill();
+    }
+    if (nodeOptions.length>1 && availableApis.length) form(tr('New connection','Новая связь'),[
+      ['source',tr('Source service','Исходный сервис'),nodeOptions],['target',tr('Target API','Целевой API'),apiOptions(availableApis)],
+      ['transport',tr('Transport','Транспорт'),['REST','KAFKA','GRPC','RABBITMQ'].map(v=>option(v,v))],
+      ['host',tr('Host','Хост'),''],['port',tr('Port','Порт'),'8080'],['endpoint',tr('Endpoint','Конечная точка'),'/']
+    ], values=>{
+      const target = availableApis.find(a=>a.id===values.target);
+      return {connectionId:crypto.randomUUID(),connection:{environment,sourceServiceId:values.source,
+        targetServiceId:target.serviceId,targetApiId:target.id,transportType:values.transport,
+        connectionSettings:{host:values.host,port:Number(values.port),target_endpoint:values.endpoint}}};
+    });
+    const editable = graph.edges.filter(edge=>!proposals.some(p=>p.id===edge.id));
+    if (editable.length) {
+      const mappingForm = form(tr('Change mapping','Изменить маппинг'),[
+        ['edge',tr('Connection','Связь'),editable.map(e=>option(e.id,nodeName(e.source)+' → '+nodeName(e.target)+' · '+e.targetApi))],
+        ['mapping',tr('Mapping rules (JSON)','Правила маппинга (JSON)'),{json:'null'}]
+      ], values=>({connectionId:values.edge,mapping:{mappingRules:JSON.parse(values.mapping)}}));
+      const fill = () => {
+        const edge = editable.find(item=>item.id===mappingForm.elements.edge.value);
+        mappingForm.elements.mapping.value = JSON.stringify(edge.mappingRules ?? {target_api:edge.targetApi,transformations:[]},null,2);
+      };
+      mappingForm.elements.edge.onchange = fill;
+      fill();
+    }
+  }
   $('compare').onclick = async () => {
     const id = $('baselines').value;
     if (!id) return;
@@ -132,6 +219,7 @@
       const result = await (await request(projectBase()+'/change-sets/'+id+'/preview')).json();
       if (id !== $('baselines').value) return;
       const container = $('differences');
+      $('graph').hidden = true;
       const activeSpec = spec;
       container.textContent = result.stale
         ? tr('Changed objects: ','Изменено объектов: ')+result.changes.length
@@ -184,13 +272,57 @@
           container.append(discard);
         }
       }
-      if (!result.stale && !compared) {
+      if (!result.stale) {
         const env = window.SDDP.state.environment;
         const [graph,apis] = await Promise.all([
           window.SDDP.api(projectBase()+'/topology?environment='+encodeURIComponent(env)),
           window.SDDP.api(projectBase()+'/apis')
         ]);
         if (id !== $('baselines').value) return;
+        const route = projectBase()+'/change-sets/'+id;
+        const proposals = result.proposals.filter(p=>p.environment===env);
+        const edges = new Map(graph.edges.map(edge=>[edge.id,edge]));
+        proposals.forEach(edge=>edges.set(edge.id,edge));
+        $('graph').hidden = false;
+        const filter = document.createElement('label');
+        const relatedOnly = document.createElement('input');
+        relatedOnly.type = 'checkbox';
+        filter.append(relatedOnly,tr(' Proposed objects only',' Только объекты из предложений'));
+        container.append(filter);
+        const showGraph = () => {
+          const related = new Set([
+            ...proposals.flatMap(edge=>[edge.source,edge.target]),
+            ...result.proposals.filter(p=>p.operation==='ADD_API_VERSION').map(p=>p.serviceId)
+          ]);
+          window.dispatchEvent(new CustomEvent('sddp:graph-data',{detail:{
+            nodes:graph.nodes.filter(n=>!relatedOnly.checked || related.has(n.id))
+              .map(n=>({id:n.id,label:n.name,kind:n.serviceType.toLowerCase()})),
+            edges:[...edges.values()].filter(e=>!relatedOnly.checked || e.operation)
+              .map(e=>({id:e.id,source:e.source,target:e.target,
+                label:(e.operation ? (e.operation==='ADD_CONNECTION' ? '+ ' : '~ ') : '')+(e.targetApi ?? e.transportType),
+                kind:e.operation ? 'warn' : ''}))
+          }}));
+        };
+        relatedOnly.onchange = showGraph;
+        showGraph();
+        const validate = document.createElement('button');
+        validate.textContent = tr('Check IR','Проверить IR');
+        validate.onclick = async () => {
+          validate.disabled = true;
+          try {
+            const manifest = await (await request(route+'/ir?environment='+encodeURIComponent(env))).json();
+            if (!container.contains(validate)) return;
+            const output = document.createElement('pre');
+            output.textContent = JSON.stringify(manifest,null,2);
+            container.querySelector('[data-ir]')?.remove();
+            output.dataset.ir = '';
+            validate.after(output);
+          } catch (e) { feedback(e.message); }
+          finally { validate.disabled = false; }
+        };
+        container.append(validate);
+        if (!compared) {
+        draftForms(container,route,graph,apis,result.proposals,env);
         for (const edge of graph.edges) {
           if (result.proposals.some(p=>p.id===edge.id)) continue;
           const current = apis.find(a=>a.id===edge.targetApiId);
@@ -218,6 +350,7 @@
           };
           row.append(label,select,propose);
           container.append(row);
+        }
         }
       }
       for (const change of result.changes) {
@@ -258,6 +391,7 @@
       draw();
       $('capture').disabled = !!old;
       $('differences').replaceChildren();
+      $('graph').hidden = true;
       $('baselines').replaceChildren();
       $('compare').disabled = true;
       await baselines();
@@ -308,6 +442,7 @@
     base = projectBase() + '/specifications';
     $('back').href = projectUrl();
     $('architecture').textContent = tr('Architecture history','История архитектуры');
+    $('graph').setAttribute('aria-label',tr('Topology preview','Предпросмотр топологии'));
     $('capture').textContent = tr('Capture baseline','Зафиксировать базу');
     $('baselines').setAttribute('aria-label',tr('Baseline','База сравнения'));
     $('compare').textContent = tr('Compare with project','Сравнить с проектом');
@@ -322,6 +457,13 @@
       new Option(tr('Change Request','Запрос изменений'),'change-request'));
     $('submit').textContent = tr('Create','Создать');
     $('submit').disabled = false;
+    const connection = new URLSearchParams(location.search).get('connection');
+    if (connection) window.SDDP.api(projectBase()+'/topology?environment='+encodeURIComponent(window.SDDP.state.environment))
+      .then(graph=>{
+        const edge = graph.edges.find(item=>item.id===connection);
+        const name = id=>graph.nodes.find(node=>node.id===id)?.name;
+        if (edge && !$('title').value) $('title').value = (name(edge.source)+' → '+name(edge.target)).slice(0,240);
+      }).catch(e=>feedback(e.message));
     $('reload').textContent = tr('Reload latest','Загрузить последнюю версию');
     list().catch(e=>feedback(e.message));
   });

@@ -12,6 +12,7 @@
   let edges = [];
   let issuesByEdge = new Map();
   let selectedEdgeId = null;
+  let specificationsEnabled = false;
 
   function projectConnectionsUrl() {
     const url = new URL('/project.html', location.origin);
@@ -213,6 +214,13 @@
         <a class="button-link secondary" href="${connectionUrl(edge.id, 'edit')}">${t('common.edit')}</a>
         <a class="button-link danger" href="${connectionUrl(edge.id, 'delete')}">${t('common.delete')}</a>
       </div>`;
+    if (specificationsEnabled) {
+      const link = document.createElement('a');
+      const params = new URLSearchParams({projectId:state.projectId,environment:state.environment,connection:edge.id});
+      link.href = '/specifications.html?'+params;
+      link.textContent = document.documentElement.lang === 'ru' ? 'Описать связь в RFC' : 'Describe connection in RFC';
+      byId('selectedConnection').append(link);
+    }
   }
 
   function selectEdge(edgeId) {
@@ -415,6 +423,10 @@
   });
 
   window.SDDP.onReady(() => {
+    api(projectBase()+'/features').then(features=>{
+      specificationsEnabled = Boolean(features.specifications);
+      if (selectedEdgeId) renderSelected();
+    }).catch(()=>{});
     bindEvents();
     renderLegend();
     if (showFlash()) { /* keep flash visible */ }

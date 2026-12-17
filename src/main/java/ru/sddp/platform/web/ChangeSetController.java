@@ -30,9 +30,12 @@ public class ChangeSetController {
 
     private final ServiceCatalogService catalog;
     private final EnvironmentService environments;
+    private final ru.sddp.platform.service.IntermediateRepresentationBuilder ir;
 
     public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
-                               ServiceCatalogService catalog, EnvironmentService environments) {
+                               ServiceCatalogService catalog, EnvironmentService environments,
+                               ru.sddp.platform.service.IntermediateRepresentationBuilder ir) {
+        this.ir = ir;
         this.catalog = catalog;
         this.environments = environments;
         this.topology = topology;
@@ -236,6 +239,22 @@ public class ChangeSetController {
             delete from change_operations where project_id=? and change_set_id=? and object_id=?
             """,projectId,id,connectionId);
         if (count != 1) throw new ResourceNotFoundException("Proposed operation not found");
+    }
+
+    @GetMapping("/change-sets/{id}/ir")
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ru.sddp.platform.api.ApiModels.IrManifest previewIr(@PathVariable UUID projectId,@PathVariable UUID id,
+                                                               @RequestParam String environment) {
+        var code = environments.require(projectId,environment).getCode();
+        var result = preview(projectId,id,code);
+        if (Boolean.TRUE.equals(result.get("stale")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Rebase proposals before checking IR");
+        var edges = db.queryForList("""
+            select proposed::text from change_operations where project_id=? and change_set_id=? and environment=?
+            order by object_id
+            """,String.class,projectId,id,code).stream()
+            .map(value -> json.readValue(value,ru.sddp.platform.api.ApiModels.Edge.class)).toList();
+        return ir.buildProjected(projectId,code,edges,drafts(projectId,id));
     }
 
     @GetMapping("/change-sets/{id}/preview")
