@@ -8,6 +8,8 @@ Before upgrading, keep the exact predecessor image and create a PostgreSQL custo
 
 The E11 rehearsal used an internal Docker network with preloaded images. It upgraded the published V8 database to V27, compiled generated REST and Kafka clients with networking disabled, ran both round trips inside the internal network, and reopened the approved source RFC and imported live links from a restored V27 backup. The predecessor could read topology on a copy of V27. The rollback rehearsal paired that image with the original V8 backup.
 
+The complete archive rehearsal and its measured workload are recorded in [E11 operational acceptance](E11_OPERATIONAL_ACCEPTANCE.md). After Docker starts the containers, wait for a successful response from `/actuator/health` on the application before reading migration history or importing snapshots.
+
 ## Prepare the kit
 
 On a host with access to the approved registries, build or pull the application image. Build the Maven builder from the same SDDP revision so its populated repository matches the versions used in generated artifact POMs.

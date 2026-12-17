@@ -8,6 +8,10 @@
 
 The importer resolves services, API versions, connections and mapping rules against the destination topology. It captures a local baseline for each revision with mapped references and returns its change-set UUID in `architectureBaselines`. A target from another project, a target of the wrong kind or an unused source UUID aborts the transaction. Unmapped references become Markdown source notes. Original approval history is retained as provenance. Destination review and publication follow the local approval workflow. Topology Snapshot v1 continues to use its existing API and format.
 
+### Delivery operations
+
+`GET /api/v1/projects/{projectId}/rfc-reviews/delivery-health` returns the project queue's pending, running, failed and reconciliation counts. It also reports expired claims, unresolved retries, oldest pending age, and the time and age of the last successful publication or reconciliation. Poll this endpoint with project read access. Successful actions recorded before V28 have no completion timestamp. Timing fields without recorded evidence are null.
+
 ---
 
 ## Table of Contents

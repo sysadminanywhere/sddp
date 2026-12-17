@@ -441,7 +441,7 @@ public class RfcDeliveryController {
 
     private void finish(UUID plan,int number,Claim claim,String state,String url,String sourceSha,String diagnostic) {
         db.update("""
-            update rfc_delivery_actions set status=?,external_url=?,source_sha=?,diagnostic=?
+            update rfc_delivery_actions set status=?,external_url=?,source_sha=?,diagnostic=?,completed_at=clock_timestamp()
             where plan_id=? and action_no=? and attempts=?
             """,state,url,sourceSha,diagnostic,plan,number,claim.attempt());
     }
