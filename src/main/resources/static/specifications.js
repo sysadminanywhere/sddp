@@ -234,8 +234,10 @@
       summary.textContent=file.path;
       const diff=document.createElement('pre');
       const lines=file.content.replace(/\n$/,'').split('\n');
-      diff.textContent=['--- /dev/null','+++ b/'+file.path,'@@ -0,0 +1,'+lines.length+' @@',
-        ...lines.map(line=>'+'+line)].join('\n');
+      const before=file.before === undefined ? [] : file.before.replace(/\n$/,'').split('\n');
+      diff.textContent=['--- '+(before.length ? 'a/'+file.path : '/dev/null'),'+++ b/'+file.path,
+        '@@ -'+(before.length ? '1,'+before.length : '0,0')+' +1,'+lines.length+' @@',
+        ...before.map(line=>'-'+line),...lines.map(line=>'+'+line)].join('\n');
       details.append(summary,diff);
       panel.append(details);
     }
@@ -249,7 +251,11 @@
     if (!plan.confirmed_at && data.available) {
       const confirm=document.createElement('button');
       confirm.textContent=tr('Confirm this delivery plan','Подтвердить этот план поставки');
-      confirm.onclick=()=>run(confirm,()=>post('/plans/'+plan.id+'/confirm')({digest:plan.digest}));
+      confirm.onclick=()=>{
+        if (window.confirm(tr('Confirm the displayed files, tasks and destinations?',
+          'Подтвердить указанные файлы, задачи и получателей?')))
+          run(confirm,()=>post('/plans/'+plan.id+'/confirm')({digest:plan.digest}));
+      };
       panel.append(confirm);
     }
     for (const action of data.actions ?? []) {
@@ -273,6 +279,10 @@
       panel.append(row);
     }
     if (plan.confirmed_at) {
+      const pack=document.createElement('a');
+      pack.href=route+'/plans/'+plan.id+'/package';
+      pack.textContent=tr('Download development package','Скачать пакет разработки');
+      panel.append(pack);
       const trace=await (await request(route+'/trace')).json();
       if (!panel.isConnected || accessLost) return;
       const list=document.createElement('ul');

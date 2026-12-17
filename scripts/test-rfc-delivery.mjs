@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const project = process.env.SDDP_TEST_DELIVERY_PROJECT;
 assert.match(project, /^[0-9a-f-]{36}$/);
 const base = '/api/v1/projects/'+project;
-const origin = 'http://127.0.0.1:18760';
+const origin = process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18760';
+assert.match(origin, /^http:\/\/127\.0\.0\.1:(18746|18760)$/);
 async function token(subject, approval) {
   const params = new URLSearchParams({subject});
   if (approval) {
@@ -25,32 +26,49 @@ async function api(path, body, access=admin, expected=200) {
   assert.ok(expected === 200 ? response.ok : response.status === expected, path+' '+response.status+' '+result);
   return result ? JSON.parse(result) : null;
 }
-async function submit() {
+async function seed() {
   const spec = await api('/specifications',{title:'Billing delivery test'});
+  const specPath = '/specifications/'+spec.id;
+  const current = await fetch(origin+base+specPath,{headers:{Authorization:'Bearer '+admin}});
+  const document = spec.document;
+  const fence = String.fromCharCode(96).repeat(3);
+  document.blocks[0].markdown += '\n\n'+fence+'openapi\npaths:\n  /pay:\n    post:\n      summary: Create payment\n      responses:\n        "201": {description: Created}\n'+fence+'\n';
+  const saved = await fetch(origin+base+specPath,{
+    method:'PATCH',headers:{Authorization:'Bearer '+admin,'Content-Type':'application/json','If-Match':current.headers.get('etag')},
+    body:JSON.stringify(document)
+  });
+  assert.equal(saved.status,200,await saved.text());
   const source = await api('/services',{name:'Orders '+randomUUID(),serviceType:'CORE'});
   const target = await api('/services',{name:'Billing '+randomUUID(),serviceType:'CORE'});
   const contract = await api('/services/'+target.id+'/apis',{
     name:'pay',version:'1',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
   });
-  const set = await api('/specifications/'+spec.id+'/change-sets?version=1',{});
+  const set = await api(specPath+'/change-sets?version=2',{});
   await api('/change-sets/'+set.id+'/operations',{connectionId:randomUUID(),connection:{
     environment:'DEV',sourceServiceId:source.id,targetServiceId:target.id,targetApiId:contract.id,
     transportType:'REST',connectionSettings:{host:'billing',port:8080,target_endpoint:'/pay'}
   }});
-  const review = await api('/rfc-reviews',{specification:spec.id,revision:1,changeSet:set.id,environment:'DEV'});
+  const review = await api('/rfc-reviews',{specification:spec.id,revision:2,changeSet:set.id,environment:'DEV'});
   const route = '/rfc-reviews/'+review.id;
   for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']]) {
     const reviewer = await token('delivery-'+role,permission);
     await api(route+'/decisions',{role,accepted:true,reason:'Delivery fixture'},reviewer);
   }
   await api(route+'/apply',{});
-  const delivery = route+'/delivery';
+  return {specification:spec.id, review:review.id, delivery:route+'/delivery'};
+}
+
+async function submit() {
+  const {delivery} = await seed();
   const tasks = ['Contract','Payment','Notification','Integration tests'].map((summary,index)=>({summary,requirement:'REQ-00'+(index+1)}));
   await api(delivery+'/plans',{tasks},await token('delivery-reader','read'),403);
   const draft = await api(delivery+'/plans',{tasks});
   const plan = delivery+'/plans/'+draft.plan.id;
   assert.match(draft.plan.payload.destination.baseSha,/^a{40}$/);
   assert.equal(draft.actions.length,0);
+  const openapi=draft.plan.payload.files.find(file=>file.path==='openapi.yaml');
+  assert.match(openapi.before,/Existing operation/);
+  assert.match(openapi.content,/Create payment/);
   await api(plan+'/actions/0/run',{},admin,409);
   await api(plan+'/confirm',{digest:'0'.repeat(64)},admin,409);
   const confirm = () => api(plan+'/confirm',{digest:draft.plan.digest});
@@ -64,6 +82,10 @@ async function submit() {
 }
 
 const checkpoint = process.env.SDDP_TEST_DELIVERY_CHECKPOINT;
+if (process.argv[2] === 'browser-seed') {
+  writeFileSync(checkpoint, JSON.stringify(await seed()));
+  process.exit(0);
+}
 if (process.argv[2] === 'prepare') {
   writeFileSync(checkpoint, JSON.stringify(await submit()));
   console.log('Restart the application before resuming the delivery test');
@@ -78,6 +100,6 @@ assert.equal((await run(4)).status,'SUCCEEDED');
 for (const index of [0,1,2,3,4]) assert.equal((await run(index)).status,'SUCCEEDED');
 const trace = await api(delivery+'/trace');
 assert.equal(new Set(trace.map(row=>row.external_url)).size,5);
-assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,1);
+assert.equal(trace.find(row=>row.requirement==='REQ-001').revision,2);
 assert.ok(trace.every(row=>row.candidate_hash===candidate));
 console.log('Delivery confirmation, lost MR response, tracker retry, and revision trace passed');

@@ -1,12 +1,18 @@
 package ru.sddp.platform.web;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
@@ -15,6 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import ru.sddp.platform.config.ProjectAccessPolicy;
+import ru.sddp.platform.service.DeliveryOpenApiMerge;
 import ru.sddp.platform.service.RfcDeliveryAdapters;
 import tools.jackson.databind.*;
 
@@ -33,15 +40,17 @@ public class RfcDeliveryController {
     private final RfcDeliveryAdapters adapters;
     private final TransactionTemplate tx;
     private final ProjectAccessPolicy permissions;
+    private final DeliveryOpenApiMerge openApi;
 
     public RfcDeliveryController(JdbcTemplate db,ObjectMapper json,RfcReviewController reviews,
-        RfcDeliveryAdapters adapters,TransactionTemplate tx,ProjectAccessPolicy permissions) {
+        RfcDeliveryAdapters adapters,TransactionTemplate tx,ProjectAccessPolicy permissions,DeliveryOpenApiMerge openApi) {
         this.db=db;
         this.json=json;
         this.reviews=reviews;
         this.adapters=adapters;
         this.tx=tx;
         this.permissions=permissions;
+        this.openApi=openApi;
     }
 
     @GetMapping
@@ -81,6 +90,39 @@ public class RfcDeliveryController {
             """,projectId,review);
     }
 
+    @GetMapping("/plans/{plan}/package")
+    public ResponseEntity<byte[]> developmentPackage(@PathVariable UUID projectId,@PathVariable UUID review,
+                                                      @PathVariable UUID plan) throws IOException {
+        var stored=plan(projectId,review,plan,false);
+        if (stored.get("confirmed_at")==null) throw conflict("Confirm delivery before exporting the package");
+        var preview=reviews.deliveryPreview(projectId,review);
+        var payload=json.readTree((String)stored.get("payload"));
+        var files=new TreeMap<String,String>();
+        files.put("rfc.md",preview.files().getFirst().content());
+        files.put("architecture.json",preview.files().get(1).content());
+        files.put("tasks.json",json.writeValueAsString(payload.path("tasks")));
+        for (var file : payload.path("files"))
+            if ("openapi.yaml".equals(file.path("path").asText())) files.put("openapi.yaml",file.path("content").asText());
+        var manifest=json.createObjectNode().put("schemaVersion",1).put("review",review.toString())
+            .put("revision",preview.revision()).put("candidate",preview.candidate())
+            .put("planDigest",(String)stored.get("digest"));
+        var checksums=manifest.putObject("sha256");
+        files.forEach((name,content)->checksums.put(name,hash(content)));
+        files.put("manifest.json",manifest.toPrettyString());
+        var bytes=new ByteArrayOutputStream();
+        try (var zip=new ZipOutputStream(bytes,StandardCharsets.UTF_8)) {
+            for (var file : files.entrySet()) {
+                var entry=new ZipEntry(".specs/RFC-"+review+"/"+file.getKey());
+                entry.setTimeLocal(java.time.LocalDateTime.of(2000,1,1,0,0));
+                zip.putNextEntry(entry);
+                zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip"))
+            .header("Content-Disposition","attachment; filename=\"RFC-"+review+".zip\"").body(bytes.toByteArray());
+    }
+
     @PostMapping("/plans")
     public Map<String,Object> draft(@PathVariable UUID projectId,@PathVariable UUID review,
                                      @Valid @RequestBody Draft input,Authentication auth) {
@@ -100,7 +142,26 @@ public class RfcDeliveryController {
         var payload=json.createObjectNode().put("candidate",files.candidate()).put("revision",files.revision())
             .put("publishGitLab",publishGitLab);
         payload.set("destination",json.valueToTree(destination));
-        payload.set("files",json.valueToTree(publishGitLab ? files.files() : List.of()));
+        var artifacts=payload.putArray("files");
+        if (publishGitLab) {
+            files.files().forEach(file->artifacts.add(json.valueToTree(file)));
+            String markdown=files.files().getFirst().content();
+            if (openApi.hasPatch(markdown)) {
+                try {
+                    var original=adapters.openApiAt(destination.baseSha());
+                    String updated=openApi.merge(original.content(),markdown);
+                    if (!updated.equals(original.content()))
+                        artifacts.addObject().put("path","openapi.yaml").put("before",original.content())
+                            .put("content",updated).put("lastCommit",original.lastCommit());
+                } catch (RfcDeliveryAdapters.RemoteFailure ex) {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,ex.getMessage());
+                } catch (tools.jackson.core.JacksonException ex) {
+                    throw conflict("Invalid OpenAPI YAML in the reviewed RFC or GitLab");
+                } catch (IllegalArgumentException ex) {
+                    throw conflict(ex.getMessage());
+                }
+            }
+        }
         payload.set("tasks",json.valueToTree(input.tasks()));
         String text=json.writeValueAsString(payload);
         String digest=hash(text);

@@ -79,14 +79,35 @@ public class RfcDeliveryAdapters {
         if (!sha.equals(currentBase)) throw new RemoteFailure("GitLab target branch moved. Prepare a new delivery plan.",true);
         if (current==null) {
             var actions=new ArrayList<Map<String,String>>();
-            for (var file : plan.path("files"))
-                actions.add(Map.of("action","create","file_path",file.path("path").asText(),"content",file.path("content").asText()));
+            for (var file : plan.path("files")) {
+                var action=new LinkedHashMap<String,String>();
+                action.put("action",file.has("before") ? "update" : "create");
+                action.put("file_path",file.path("path").asText());
+                action.put("content",file.path("content").asText());
+                if (file.has("before")) action.put("last_commit_id",file.path("lastCommit").asText());
+                actions.add(action);
+            }
             call(gitRoot()+"/repository/commits",gitlabToken,Map.of("branch",source,"start_sha",sha,
                 "commit_message","SDDP delivery "+marker,"actions",actions),false);
         }
         var mr=call(gitRoot()+"/merge_requests",gitlabToken,Map.of("source_branch",source,"target_branch",target,
             "title","SDDP RFC delivery","description","SDDP delivery marker: "+marker),false);
         return new Outcome(trustedLink(gitlab,mr.path("web_url").asText()),true);
+    }
+
+    public record RepositoryFile(String content,String lastCommit) {}
+
+    public RepositoryFile openApiAt(String sha) {
+        var file=gitGet("/repository/files/openapi.yaml?ref="+encode(sha),false);
+        String commit=file.path("last_commit_id").asText();
+        if (!"base64".equals(file.path("encoding").asText()) || !commit.matches("[0-9a-f]{40,64}"))
+            throw new RemoteFailure("GitLab did not return valid OpenAPI file metadata",true);
+        try {
+            return new RepositoryFile(new String(Base64.getMimeDecoder().decode(file.path("content").asText()),
+                StandardCharsets.UTF_8),commit);
+        } catch (IllegalArgumentException ex) {
+            throw new RemoteFailure("GitLab returned invalid file content",true);
+        }
     }
 
     public Outcome youtrack(JsonNode action,String marker,boolean reconcileOnly) {
