@@ -132,12 +132,43 @@
       const result = await (await request(projectBase()+'/change-sets/'+id+'/preview')).json();
       if (id !== $('baselines').value) return;
       const container = $('differences');
+      const activeSpec = spec;
       container.textContent = result.stale
         ? tr('Changed objects: ','Изменено объектов: ')+result.changes.length
         : tr('Architecture unchanged.', 'Архитектура не изменилась.');
+      if (result.stale && !compared && result.proposals.length) {
+        const rebase = document.createElement('button');
+        rebase.textContent = tr('Rebase proposals', 'Перенести предложения на новую базу');
+        rebase.onclick = async () => {
+          rebase.disabled = true;
+          try {
+            const response = await fetch(projectBase()+'/change-sets/'+id+'/rebase', {method:'POST'});
+            const body = await response.json();
+            if (!response.ok) {
+              const fallback = response.status === 409
+                ? tr('A referenced object changed or the new baseline already has proposals.',
+                     'Связанный объект изменился или новая база уже содержит предложения.')
+                : failed;
+              throw Error(body.detail || body.message || fallback);
+            }
+            if (spec !== activeSpec || id !== $('baselines').value) return;
+            await baselines(body.id);
+            if (spec === activeSpec && $('baselines').value === body.id) $('compare').click();
+          } catch (e) {
+            if (spec === activeSpec && id === $('baselines').value) feedback(e.message);
+          } finally {
+            rebase.disabled = false;
+          }
+        };
+        container.append(rebase);
+      }
       for (const edge of result.proposals) {
         const proposed = document.createElement('pre');
-        proposed.textContent = tr('Proposed version · ','Предложенная версия · ')+edge.targetApi+'\n'+JSON.stringify(edge,null,2);
+        const label = edge.operation === 'REBIND_TARGET'
+          ? tr('Proposed version','Предложенная версия')
+          : edge.operation;
+        const target = edge.targetApi ?? (edge.name ? edge.name+' v'+edge.version : edge.id);
+        proposed.textContent = label+' · '+target+'\n'+JSON.stringify(edge,null,2);
         container.append(proposed);
         if (!compared) {
           const discard = document.createElement('button');
