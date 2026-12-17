@@ -129,8 +129,24 @@ public class RfcCollaborationConfiguration implements WebSocketConfigurer {
                 if (cursor.isObject() || cursor.isNull()) publishPresence(peer,cursor);
                 return;
             }
-            try { Base64.getDecoder().decode(payload); }
+            String encoded=payload;
+            UUID decision=null;
+            long expected=-1;
+            if (payload.startsWith("decision:")) {
+                var fields=payload.split(":",4);
+                try {
+                    if (fields.length!=4) throw new IllegalArgumentException();
+                    decision=UUID.fromString(fields[1]);
+                    expected=Long.parseLong(fields[2]);
+                    if (expected<0) throw new IllegalArgumentException();
+                    encoded=fields[3];
+                } catch (IllegalArgumentException ex) { socket.close(CloseStatus.BAD_DATA); return; }
+            }
+            try { Base64.getDecoder().decode(encoded); }
             catch (IllegalArgumentException ex) { socket.close(CloseStatus.BAD_DATA); return; }
+            final UUID decisionId=decision;
+            final long expectedSequence=expected;
+            final String content=encoded;
             var update=transactions.execute(status->{
                 if (current(room,true)!=room.version() || !permitted(peer)) return null;
                 long sequence=db.queryForObject("""
@@ -138,12 +154,18 @@ public class RfcCollaborationConfiguration implements WebSocketConfigurer {
                     where project_id=? and spec_id=? and version=?
                     """,Long.class,room.project(),room.specification(),room.version());
                 if (sequence>2048) return null;
-                db.update("""
-                    insert into rfc_collaboration_updates(project_id,spec_id,version,sequence,payload) values (?,?,?,?,?)
-                    """,room.project(),room.specification(),room.version(),sequence,payload);
-                return new Update(sequence,payload);
+                if (decisionId!=null && expectedSequence!=sequence-1) return new Update(0,content);
+                int inserted=db.update("""
+                    insert into rfc_collaboration_updates(project_id,spec_id,version,sequence,payload,decision_id)
+                    values (?,?,?,?,?,?) on conflict do nothing
+                    """,room.project(),room.specification(),room.version(),sequence,content,decisionId);
+                return new Update(inserted==1 ? sequence : 0,content);
             });
             if (update==null) { socket.close(new CloseStatus(4001,"Checkpoint required")); return; }
+            if (update.sequence()==0) {
+                send(socket,Map.of("rejected",content));
+                return;
+            }
             for (var recipient : peers.values()) {
                 if (!room.equals(recipient.room()) || !recipient.socket().isOpen()) continue;
                 try {

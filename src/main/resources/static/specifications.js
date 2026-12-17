@@ -249,6 +249,7 @@
     const url = new URL(endpoint()+'/collaboration/'+spec.version,location.href);
     url.protocol = location.protocol==='https:' ? 'wss:' : 'ws:';
     const areas = new Map();
+    const overlays = new Map();
     const peers = new Map();
     let selection;
     const presence=document.createElement('ul');
@@ -280,8 +281,16 @@
       area.onselect=publishSelection;
       area.onkeyup=publishSelection;
       area.onfocus=publishSelection;
+      const layer=document.createElement('span');
+      layer.className='rfc-cursor-layer';
+      layer.setAttribute('aria-hidden','true');
+      const editor=document.createElement('span');
+      editor.className='rfc-live-input';
+      editor.append(area,layer);
+      area.onscroll=()=>showPresence();
+      overlays.set(block.id,layer);
       areas.set(block.id,area);
-      wrapper.append(area);
+      wrapper.append(editor);
       return wrapper;
     }));
     $('fields').prepend(presence);
@@ -304,11 +313,13 @@
       controls.append(button);
     }
     const showPresence = () => {
+      overlays.forEach(layer=>layer.replaceChildren());
       presence.replaceChildren(...[...peers.entries()].map(([id,peer])=>{
         const row=document.createElement('li');
         const range=liveEditor.cursorRange(peer.cursor?.range);
         const block=spec.document.blocks.findIndex(b=>b.id===peer.cursor?.block);
         const hue=[...id].reduce((total,character)=>total+character.charCodeAt(0),0)%360;
+        if (range && block>=0) placeCursor(areas.get(peer.cursor.block),overlays.get(peer.cursor.block),range[1],peer.name,hue);
         row.style.borderInlineStart='4px solid hsl('+hue+' 70% 55%)';
         row.style.paddingInlineStart='.5rem';
         row.textContent=peer.name+' · '+(range && block>=0
@@ -316,6 +327,33 @@
         return row;
       }));
     };
+    function placeCursor(area,layer,index,name,hue) {
+      if (!area || !layer || !area.clientWidth) return;
+      const style=getComputedStyle(area);
+      const mirror=document.createElement('span');
+      mirror.className='rfc-cursor-mirror';
+      for (const property of ['font','letterSpacing','lineHeight','padding','tabSize','wordBreak','textAlign'])
+        mirror.style[property]=style[property];
+      mirror.style.width=area.clientWidth+'px';
+      mirror.append(document.createTextNode(area.value.slice(0,index)));
+      const position=document.createElement('span');
+      position.textContent=area.value.slice(index) || '\u200b';
+      mirror.append(position);
+      layer.append(mirror);
+      const text=position.getClientRects()[0];
+      const origin=layer.getBoundingClientRect();
+      if (text) {
+        const cursor=document.createElement('span');
+        cursor.className='rfc-remote-cursor';
+        cursor.style.left=(text.left-origin.left-area.scrollLeft+area.clientLeft)+'px';
+        cursor.style.top=(text.top-origin.top-area.scrollTop+area.clientTop)+'px';
+        cursor.style.height=text.height+'px';
+        cursor.style.color='hsl('+hue+' 75% 65%)';
+        cursor.title=name;
+        layer.append(cursor);
+      }
+      mirror.remove();
+    }
     const showDiscussions = () => {
       discussions.replaceChildren(...liveEditor.discussions().map(item=>{
         const box=document.createElement('section');
@@ -387,6 +425,8 @@
         feedback(tr('Live draft connected','Общий черновик подключён'));
       },
       changed:refresh,
+      conflict() { feedback(tr('The draft changed before the decision. Review the current proposal.',
+        'Черновик изменился до сохранения решения. Проверьте текущее предложение.')); },
       presence(message) {
         if (message.present) peers.set(message.peer,message); else peers.delete(message.peer);
         showPresence();
@@ -574,7 +614,7 @@
           const response=await request(projectBase()+'/connections/'+selected+'/mapping-suggestions');
           const plan=await response.json();
           if (mappingForm.elements.edge.value!==selected) return;
-          if (!plan.transformations.length) return feedback(tr('No exact scalar matches.','Точных совпадений скалярных полей нет.'));
+          if (!plan.transformations.length) return feedback(tr('No mapping suggestions for these schemas.','Для этих схем нет предложений маппинга.'));
           mappingForm.elements.mapping.value=JSON.stringify(plan,null,2);
         } catch (e) { feedback(e.message); }
       };
@@ -712,6 +752,9 @@
             for (const item of impact) {
               const row=document.createElement('li');
               row.textContent=tr('Consumer','Потребитель')+' · '+item.consumer+' · '+item.environment+
+                ' · '+(item.dependency==='INDIRECT'
+                  ? tr('Potential upstream impact','Возможное косвенное влияние')
+                  : tr('Direct dependency','Прямая зависимость'))+
                 ' · '+tr('mapping rules','правила маппинга')+': '+item.mapping_rules;
               report.append(row);
             }

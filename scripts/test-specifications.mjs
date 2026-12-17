@@ -81,6 +81,13 @@ try {
   const edge = await post('/connections',{environment:'DEV',sourceServiceId:source.id,
     targetServiceId:target.id,sourceApiId:sourceApi.id,targetApiId:v1.id,transportType:'REST',
     connectionSettings:{host:'billing',port:8080,target_endpoint:'/payments'}});
+  const gateway = await post('/services',{name:'Gateway',serviceType:'CORE'});
+  const upstreamEdge = await post('/connections',{environment:'DEV',sourceServiceId:gateway.id,
+    targetServiceId:source.id,targetApiId:sourceApi.id,transportType:'REST',
+    connectionSettings:{host:'orders',port:8080,target_endpoint:'/orders'}});
+  const gatewayApi = await createApi('1',gateway.id);
+  await post('/connections',{environment:'DEV',sourceServiceId:source.id,targetServiceId:gateway.id,
+    targetApiId:gatewayApi.id,transportType:'REST',connectionSettings:{host:'gateway',port:8080,target_endpoint:'/events'}});
   const set = await capture();
   const before = await post('/snapshot',{});
   const operation = {connectionId:edge.id,rebind:{expectedTargetApiId:v1.id,targetApiId:v2.id}};
@@ -125,6 +132,8 @@ try {
   assert.ok(freshChecks.some(item=>item.code==='TYPE_DOMAIN' && item.source==='/request/properties/amount/type'));
   const impact = await (await fetch(project+resource+'/impact')).json();
   assert.ok(impact.some(item=>item.connection===edge.id && item.consumer==='Orders' && item.environment==='DEV'));
+  assert.ok(impact.some(item=>item.connection===upstreamEdge.id && item.consumer==='Gateway' && item.dependency==='INDIRECT'));
+  assert.equal(impact.filter(item=>item.connection===upstreamEdge.id).length,1);
   const mappings = await (await fetch(project+'/connections/'+edge.id+'/mapping-suggestions')).json();
   assert.deepEqual(mappings.transformations,[{type:'DIRECT_COPY',from:'$.amount',to:'$.amount'}]);
   const remove = async id => (await fetch(project+resource+'/operations/'+id,{method:'DELETE'})).status;
@@ -193,7 +202,7 @@ try {
     assert.equal(reverse[0].requirement_key,'REQ-TRIAL');
     const after = await post('/snapshot',{});
     assert.equal(after.connections.filter(c=>c.environment==='PROD').length,0);
-    assert.equal(after.connections.filter(c=>c.environment==='DEV').length,2);
+    assert.equal(after.connections.filter(c=>c.environment==='DEV').length,beforeApply.connections.length+1);
   }
   console.log('RFC-204: revisions, isolation, duplicate blocks and concurrent saves passed');
 } finally {

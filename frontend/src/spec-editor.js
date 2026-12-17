@@ -32,6 +32,11 @@ export function collaborate(blocks,discussions,url,callbacks) {
       const message = JSON.parse(event.data);
       if (message.ready) { ready = true; callbacks.ready(); }
       if (message.name) callbacks.presence(message);
+      if (message.rejected) {
+        pending.delete(message.rejected);
+        callbacks.changed();
+        callbacks.conflict();
+      }
       if (message.update) {
         Y.applyUpdate(document,Uint8Array.from(atob(message.update),character=>character.charCodeAt(0)),socket);
         sequence = message.sequence;
@@ -51,11 +56,14 @@ export function collaborate(blocks,discussions,url,callbacks) {
       socket.send('presence:'+JSON.stringify(cursor));
     }
   },1500);
-  document.on('update',(update,origin)=>{
-    if (origin===socket || !ready || socket.readyState!==WebSocket.OPEN) return;
+  const encode = update => {
     let bytes = '';
     for (const byte of update) bytes += String.fromCharCode(byte);
-    const encoded = btoa(bytes);
+    return btoa(bytes);
+  };
+  document.on('update',(update,origin)=>{
+    if (origin===socket || !ready || socket.readyState!==WebSocket.OPEN) return;
+    const encoded = encode(update);
     if (encoded.length>32768) {
       socket.close(4002,'Update exceeds size limit');
       return;
@@ -109,18 +117,29 @@ export function collaborate(blocks,discussions,url,callbacks) {
       });
     },
     resolveDiscussion(id,action,replacement) {
-      if (!connected()) return false;
+      if (!connected() || pending.size) return false;
       const item=notes.get(id);
       if (!item || item.state!=='pending') return false;
-      if (action==='rejected') { notes.set(id,{...item,state:action}); return true; }
       const offsets=resolve(item.range);
-      const text=document.getText(item.block);
-      if (!offsets || text.toString().slice(...offsets)!==item.quote || replacement.length>8000) return false;
-      document.transact(()=>{
-        text.delete(offsets[0],offsets[1]-offsets[0]);
-        text.insert(offsets[0],replacement);
-        notes.set(id,{...item,state:'accepted',text:replacement});
+      if (action==='accepted' && (!offsets || document.getText(item.block).toString().slice(...offsets)!==item.quote
+          || replacement.length>8000)) return false;
+      const candidate=new Y.Doc();
+      Y.applyUpdate(candidate,Y.encodeStateAsUpdate(document));
+      const clock=Y.encodeStateVector(candidate);
+      candidate.transact(()=>{
+        if (action==='accepted') {
+          const text=candidate.getText(item.block);
+          text.delete(offsets[0],offsets[1]-offsets[0]);
+          text.insert(offsets[0],replacement);
+        }
+        candidate.getMap('discussions').set(id,{...item,state:action,text:action==='accepted' ? replacement : item.text});
       });
+      const encoded=encode(Y.encodeStateAsUpdate(candidate,clock));
+      candidate.destroy();
+      const frame='decision:'+id+':'+sequence+':'+encoded;
+      if (frame.length>32768) return false;
+      pending.add(encoded);
+      socket.send(frame);
       return true;
     },
     checkpoint:()=>ready && !pending.size ? sequence : null,

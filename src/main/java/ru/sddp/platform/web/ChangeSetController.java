@@ -411,15 +411,29 @@ public class ChangeSetController {
         if (db.queryForList("select id from change_sets where project_id=? and id=?",UUID.class,projectId,id).isEmpty())
             throw new ResourceNotFoundException("Change set not found");
         return db.queryForList("""
-            select o.object_id proposal,c.id connection,c.environment,s.name consumer,
-                   case when jsonb_typeof(c.mapping_rules->'transformations')='array'
-                     then jsonb_array_length(c.mapping_rules->'transformations') else 0 end mapping_rules
+            with recursive direct as (
+            select o.object_id proposal,c.id connection,c.environment,c.source_service_id consumer_id,c.target_service_id target_id
             from change_operations o join topology_connections c on c.project_id=o.project_id and
               ((o.operation='ADD_API_VERSION' and c.target_api_id=cast(o.payload->>'apiId' as uuid))
                 or (o.operation in ('REBIND_TARGET','UPDATE_MAPPING') and c.id=o.object_id))
-            join services s on s.id=c.source_service_id
-            where o.project_id=? and o.change_set_id=? order by c.environment,s.name,c.id
-            """,projectId,id);
+            where o.project_id=? and o.change_set_id=?
+            ), upstream as (
+                select proposal,connection,environment,consumer_id,target_id from direct
+                union
+                select u.proposal,c.id,c.environment,c.source_service_id,u.target_id
+                from upstream u join topology_connections c on c.project_id=? and c.environment=u.environment
+                    and c.target_service_id=u.consumer_id and c.source_service_id<>u.target_id
+            )
+            select u.proposal,u.connection,u.environment,s.name consumer,
+                   case when exists(select 1 from direct d where d.proposal=u.proposal and d.connection=u.connection)
+                     then 'DIRECT' else 'INDIRECT' end dependency,
+                   case when jsonb_typeof(c.mapping_rules->'transformations')='array'
+                     then jsonb_array_length(c.mapping_rules->'transformations') else 0 end mapping_rules
+            from upstream u join topology_connections c on c.id=u.connection
+            join services s on s.id=u.consumer_id
+            group by u.proposal,u.connection,u.environment,s.name,c.mapping_rules
+            order by u.environment,s.name,u.connection
+            """,projectId,id,projectId);
     }
 
     @GetMapping("/change-sets/{id}/checks")

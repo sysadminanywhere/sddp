@@ -7,6 +7,12 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/flow/graph.css">
   <style>
+    .rfc-live-input { position:relative; display:block }
+    .rfc-live-input textarea { width:100% }
+    .rfc-cursor-layer { position:absolute; inset:0; overflow:hidden; pointer-events:none }
+    .rfc-cursor-mirror { position:absolute; left:0; top:0; display:block; box-sizing:border-box; white-space:pre-wrap; overflow-wrap:break-word; visibility:hidden }
+    .rfc-remote-cursor { position:absolute; width:0; border-left:2px solid currentColor }
+    .rfc-remote-cursor::before { content:''; position:absolute; width:5px; height:4px; background:currentColor }
     #fields .tiptap { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
     #fields .tiptap:focus { outline: 2px solid #5096e5 }
     #fields td, #fields th { border:1px solid currentColor; padding:.25rem .6rem }
