@@ -259,6 +259,7 @@
 
   function selectEdge(edgeId) {
     selectedEdgeId = edgeId;
+    byId('connectionPicker').value = edgeId ?? '';
     dispatchEdges();
     if (edgeId) renderSelected(); else renderSelectedEmpty();
   }
@@ -393,6 +394,10 @@
       apis = latestApis(allApis);
       edges = topology.edges || [];
       selectedEdgeId = null;
+      const picker = byId('connectionPicker');
+      picker.replaceChildren(new Option(t('graph.selectConnection'), ''), ...edges.map(edge => new Option(
+        `${serviceName(edge.source)} → ${serviceName(edge.target)} · ${edge.targetApi || edge.transportType}`, edge.id)));
+      picker.disabled = !edges.length;
       const current = environment();
       byId('graphEnvironmentNote').textContent = current
         ? t('graph.environmentNote', { code: current.code, protected: current.isProtected ? ` · ${t('common.protected')}` : '' })
@@ -408,6 +413,7 @@
 
   function bindEvents() {
     byId('reloadGraph').addEventListener('click', loadTopology);
+    byId('connectionPicker').addEventListener('change', event => selectEdge(event.target.value || null));
     byId('toConnections').href = projectConnectionsUrl();
     byId('breadcrumbProject').href = projectUrl();
     byId('issueList').addEventListener('click', event => {

@@ -59,7 +59,11 @@
             <h2 data-i18n="graph.selectedHeading">Selected connection</h2>
             <span id="selectedBadge" class="badge">—</span>
           </div>
-          <div id="selectedConnection"><div class="empty-state" data-i18n="graph.selectedHint">Click an edge on the graph.</div></div>
+          <label class="graph-toolbar-field">
+            <span data-i18n="graph.selectConnection">Select connection</span>
+            <select id="connectionPicker" disabled></select>
+          </label>
+          <div id="selectedConnection"><div class="empty-state" data-i18n="graph.selectedHint">Select a connection or click an edge on the graph.</div></div>
         </section>
 
         <section class="card">

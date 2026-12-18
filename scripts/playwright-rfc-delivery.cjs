@@ -83,15 +83,10 @@ const {chromium} = require('playwright');
     const connection=topology.edges.find(edge=>edge.source===seed.source);
     assert.ok(connection,'Expected the reviewed DEV connection');
     await page.goto('/graph.html?projectId='+project+'&environment=DEV');
-    const edge=page.getByTestId('rf__edge-'+connection.id).locator('.react-flow__edge-interaction');
-    await edge.waitFor({state:'attached'});
-    const midpoint=await edge.evaluate(path=>{
-      const point=path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM());
-      return {x:point.x,y:point.y};
-    });
-    await page.mouse.click(midpoint.x,midpoint.y);
+    await page.setViewportSize({width:980,height:640});
+    await page.getByRole('combobox',{name:'Select connection'}).selectOption(connection.id);
     await page.locator('#selectedConnection a[href*="review='+seed.review+'"]').click();
-    const selectedReview=page.getByRole('combobox',{name:'Review'});
+    const selectedReview=page.getByRole('combobox',{name:'Review',exact:true});
     await selectedReview.waitFor();
     assert.equal(await selectedReview.inputValue(),seed.review);
     console.log('Browser delivery, OpenAPI preview, recovery, ZIP and graph-to-review navigation passed');
