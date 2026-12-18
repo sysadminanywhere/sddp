@@ -89,6 +89,7 @@ public class RfcReviewController {
         lockCandidate(projectId,(UUID)row.get("specification_id"),revision,set);
         var health=checkedCandidate(projectId,set,revision,environment);
         if (!health.candidate().equals(row.get("candidate_hash"))) throw conflict("The reviewed candidate changed");
+        db.queryForObject("select set_config('sddp.approved_project',?,true)",String.class,projectId.toString());
         var result=sets.applyOperations(projectId,set,environment,confirm);
         db.update("""
             update rfc_reviews set application_result=cast(? as jsonb),applied_by=?,applied_at=clock_timestamp()
