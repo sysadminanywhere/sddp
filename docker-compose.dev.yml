@@ -30,6 +30,10 @@ services:
       SddP_DB_URL: jdbc:postgresql://postgres:5432/sddp
       SddP_DB_USERNAME: sddp
       SddP_DB_PASSWORD: ${POSTGRES_PASSWORD:-sddp}
+      SDDP_AI_MODE: ${SDDP_AI_MODE:-DISABLED}
+      SDDP_AI_ENDPOINT: ${SDDP_AI_ENDPOINT:-}
+      SDDP_AI_MODEL: ${SDDP_AI_MODEL:-}
+      SDDP_AI_TOKEN: ${SDDP_AI_TOKEN:-}
       MAVEN_OPTS: "-DskipTests"
     ports:
       - "8080:8080"

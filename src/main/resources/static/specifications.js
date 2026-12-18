@@ -9,6 +9,7 @@
   let baseDocument;
   let healthReport;
   let aiRequest;
+  let prepareAiFix;
   let accessLost = false;
   let liveEditor = null;
   let base, spec, etag, timer, dirty = false, saving = false, loading = false;
@@ -66,6 +67,9 @@
     const reviews=await (await request(route+'?specification='+active.id)).json();
     const linkedReview=new URLSearchParams(location.search).get('review');
     if (spec!==active || accessLost) return;
+    const revisionReviews=reviews.filter(review=>review.revision===active.version);
+    $('document-status').textContent=revisionReviews.find(review=>review.status==='APPROVED')?.status ??
+      revisionReviews[0]?.status ?? 'DRAFT';
     panel.replaceChildren();
     const note=document.createElement('p');
     note.textContent=tr('Select a baseline in Architecture before submitting for review.',
@@ -113,7 +117,59 @@
         list.append(item);
       }
       details.append(list);
+      for (const exception of result.exceptions ?? []) {
+        const note=document.createElement('p');
+        note.textContent=tr('Recorded exception','Зафиксированное исключение')+' · '+exception.code+
+          ' · '+exception.actor+' · '+exception.reason;
+        details.append(note);
+      }
       if (result.status==='IN_REVIEW') {
+        const remaining=['ANALYST','TECH_LEAD'].filter(role=>!result.decisions.some(vote=>vote.reviewer_role===role && vote.accepted));
+        const pending=document.createElement('p');
+        pending.textContent=tr('Pending approvals','Ожидаются согласования')+' · '+remaining.map(role=>
+          role==='ANALYST' ? tr('Analyst','Аналитик') : tr('Tech lead','Техлид')).join(', ');
+        details.append(pending);
+        request(projectBase()+'/change-sets/'+result.change_set_id+'/health/runs').then(response=>response.json()).then(runs=>{
+          if (spec!==active || id!==field.value || !panel.contains(details)) return;
+          const current=runs.find(report=>report.candidate===result.candidate_hash && report.policyVersion===result.policy_version);
+          const findings=(current?.findings ?? []).map(item=>item.finding)
+            .filter(finding=>finding.severity!=='ERROR' && finding.status!=='PASSED');
+          if (!findings.length) return;
+          const selector=document.createElement('select');
+          selector.setAttribute('aria-label',tr('Finding to record','Замечание для исключения'));
+          findings.forEach((finding,index)=>selector.add(new Option(finding.code+' · '+finding.source,index)));
+          const reason=document.createElement('input');
+          reason.setAttribute('aria-label',tr('Exception reason','Причина исключения'));
+          reason.maxLength=2000;
+          const record=document.createElement('button');
+          record.textContent=tr('Record exception','Зафиксировать исключение');
+          record.onclick=async ()=>{
+            if (!reason.value.trim()) return;
+            record.disabled=true;
+            const finding=findings[selector.value];
+            try { await send(route+'/'+id+'/exceptions',{code:finding.code,source:finding.source,reason:reason.value}); await loadReviews(id); }
+            catch(e) { feedback(e.message); record.disabled=false; }
+          };
+          details.append(selector,reason,record);
+        }).catch(()=>{});
+        request(projectBase()+'/change-sets/'+result.change_set_id+'/impact').then(response=>response.json()).then(impact=>{
+          if (spec!==active || id!==field.value || !panel.contains(details)) return;
+          const owners=new Map([...(result.recommended_owners ?? []),
+            ...impact.filter(item=>item.environment===result.environment).flatMap(item=>item.owners ?? [])]
+            .map(owner=>[owner.service_id,owner]));
+          if (!owners.size) return;
+          const recommended=document.createElement('p');
+          recommended.textContent=tr('Suggested reviewers','Рекомендуемые согласующие')+' · ';
+          for (const [index,owner] of [...owners.values()].entries()) {
+            if (index) recommended.append(', ');
+            if (!owner.url) { recommended.append(owner.name); continue; }
+            const link=document.createElement('a');
+            link.href=owner.url;
+            link.textContent=owner.name;
+            recommended.append(link);
+          }
+          pending.after(recommended);
+        }).catch(()=>{});
         const role=document.createElement('select');
         role.setAttribute('aria-label',tr('Reviewer role','Роль согласующего'));
         role.add(new Option(tr('Analyst','Аналитик'),'ANALYST'));
@@ -270,12 +326,21 @@
         row.append(link);
       }
       if (action.diagnostic) row.append(action.diagnostic);
-      if (data.available && action.status!=='SUCCEEDED') {
+      if (data.available && !['SUCCEEDED','SKIPPED'].includes(action.status)) {
         const button=document.createElement('button');
         button.textContent=['UNKNOWN','RUNNING'].includes(action.status)
           ? tr('Reconcile','Сверить результат') : tr('Run delivery action','Выполнить действие');
         button.onclick=()=>run(button,()=>post('/plans/'+plan.id+'/actions/'+action.action_no+'/run')({}));
         row.append(button);
+      }
+      if (data.canSkip && action.status==='PENDING' && action.attempts===0) {
+        const skip=document.createElement('button');
+        skip.textContent=tr('Skip action','Пропустить действие');
+        skip.onclick=()=>{
+          const reason=prompt(tr('Why should this action be skipped?','Почему это действие нужно пропустить?'));
+          if (reason?.trim()) run(skip,()=>post('/plans/'+plan.id+'/actions/'+action.action_no+'/skip')({reason}));
+        };
+        row.append(skip);
       }
       panel.append(row);
     }
@@ -284,6 +349,12 @@
       pack.href=route+'/plans/'+plan.id+'/package';
       pack.textContent=tr('Download development package','Скачать пакет разработки');
       panel.append(pack);
+      if (plan.payload.build) {
+        const build=document.createElement('a');
+        build.href=route+'/plans/'+plan.id+'/build';
+        build.textContent=tr('Download pinned Java build','Скачать закреплённую Java-сборку');
+        panel.append(build);
+      }
       const matrix=await (await request(route+'/matrix')).json();
       const trace=matrix.delivery;
       if (!panel.isConnected || accessLost) return;
@@ -382,6 +453,7 @@
       const next = await result.json();
       etag = result.headers.get('etag');
       spec.version = next.version;
+      $('document-status').textContent = next.status;
       healthReport = undefined;
       placeDiagnostics();
       baseDocument = structuredClone(next.document);
@@ -442,21 +514,55 @@
     merge.onclick = () => {
       if (spec!==active || saving || loading || !sameStructure(original,spec.document)) return;
       const merged = structuredClone(latest.document);
+      const conflicts = [];
       for (const [i,block] of original.blocks.entries()) {
         const local = spec.document.blocks[i].markdown;
         const remote = latest.document.blocks[i].markdown;
         if (local!==block.markdown && remote!==block.markdown && local!==remote) {
-          merge.remove();
-          return feedback(tr('Both sessions changed the same block. Compare the edits before saving.',
-            'Оба сеанса изменили один блок. Сравните правки перед сохранением.'));
+          const text = rich ? null : window.SpecEditor?.mergeMarkdown(block.markdown,local,remote);
+          if (typeof text==='string') {
+            merged.blocks[i].markdown = text;
+            continue;
+          }
+          conflicts.push({index:i,local,remote});
+          continue;
         }
         if (local!==block.markdown) merged.blocks[i].markdown = local;
       }
-      spec.document = merged;
-      baseDocument = structuredClone(latest.document);
-      etag = nextTag;
-      draw();
-      schedule();
+      const apply = () => {
+        spec.document = merged;
+        baseDocument = structuredClone(latest.document);
+        etag = nextTag;
+        draw();
+        schedule();
+      };
+      if (!conflicts.length) return apply();
+      const unmerged = JSON.stringify(spec.document);
+      feedback(tr('Both sessions changed the same block. Compare the edits before saving.',
+        'Оба сеанса изменили один блок. Сравните правки перед сохранением.'));
+      const panel = document.createElement('div');
+      const confirmMerge = document.createElement('button');
+      confirmMerge.textContent=tr('Save resolved edits','Сохранить разрешённые правки');
+      confirmMerge.disabled=true;
+      confirmMerge.onclick=()=>{
+        if (spec===active && !saving && !loading && JSON.stringify(spec.document)===unmerged) apply();
+      };
+      for (const {index,local,remote} of conflicts) {
+        const label=document.createElement('label');
+        label.textContent=tr('Resolve block ','Разрешить правки блока ')+(index+1);
+        const choice=document.createElement('select');
+        choice.add(new Option(tr('Choose a version','Выберите версию'),''));
+        choice.add(new Option(tr('Keep local text','Оставить локальный текст'),'local'));
+        choice.add(new Option(tr('Keep saved text','Оставить сохранённый текст'),'remote'));
+        choice.onchange=()=>{
+          merged.blocks[index].markdown=choice.value==='local' ? local : remote;
+          confirmMerge.disabled=[...panel.querySelectorAll('select')].some(item=>!item.value);
+        };
+        label.append(choice);
+        panel.append(label);
+      }
+      panel.append(confirmMerge);
+      $('feedback').append(panel);
     };
     $('feedback').append(' ',merge);
   }
@@ -522,9 +628,25 @@
         } catch { /* Preserve original text in the Markdown fallback. */ }
         if (editor) {
           editors.push(editor);
-          if (editor.normalized.trim() !== block.markdown.trim())
+          if (editor.normalized.trim() !== block.markdown.trim()) {
             $('notice').textContent = tr('Editing may normalize Markdown formatting. Use Markdown to preserve it.',
               'Визуальная правка может изменить форматирование. Для точного сохранения используйте Markdown.');
+            const preview = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = tr('Compare Markdown formatting before editing', 'Сравнить форматирование Markdown до правки');
+            preview.append(summary);
+            for (const [heading, text] of [
+              [tr('Saved Markdown', 'Сохранённый Markdown'), block.markdown],
+              [tr('Markdown from the visual editor', 'Markdown визуального редактора'), editor.normalized]
+            ]) {
+              const label = document.createElement('p');
+              label.textContent = heading;
+              const content = document.createElement('pre');
+              content.textContent = text;
+              preview.append(label, content);
+            }
+            wrapper.prepend(preview);
+          }
           return wrapper;
         }
         host.remove();
@@ -561,6 +683,7 @@
 
   async function loadAiTools() {
     const active=spec;
+    prepareAiFix=undefined;
     const result=await (await request(base+'/ai-skills')).json();
     if (spec!==active || compared) return;
     $('ai-tools').hidden=false;
@@ -575,6 +698,10 @@
       $('ai-destination').append(notice);
     }
     const sourceControls=document.createElement('div');
+    let verifiedSource;
+    const includeSource=document.createElement('input');
+    includeSource.type='checkbox';
+    includeSource.disabled=true;
     if (result.mcpSource) {
       sourceControls.className='button-row';
       const commit=document.createElement('input');
@@ -587,13 +714,25 @@
       path.maxLength=240;
       const read=document.createElement('button');
       read.textContent=tr('Read MCP source','Прочитать источник MCP');
+      const includeLabel=document.createElement('label');
+      includeLabel.append(includeSource,tr(' Include verified source in the AI request',' Добавить проверенный источник в запрос AI'));
+      const invalidateSource=()=>{
+        verifiedSource=undefined;
+        includeSource.checked=false;
+        includeSource.disabled=true;
+      };
+      commit.oninput=path.oninput=invalidateSource;
       read.onclick=async ()=>{
         read.disabled=true;
+        invalidateSource();
+        const selectedSource={commit:commit.value,path:path.value};
         try {
           const value=await (await request(endpoint()+'/mcp-source',{method:'POST',
-            headers:{'Content-Type':'application/json'},body:JSON.stringify({commit:commit.value,path:path.value})
+            headers:{'Content-Type':'application/json'},body:JSON.stringify(selectedSource)
           })).json();
-          if (spec!==active || accessLost) return;
+          if (spec!==active || accessLost || selectedSource.commit!==commit.value || selectedSource.path!==path.value) return;
+          verifiedSource={commit:value.commit,path:value.path};
+          includeSource.disabled=false;
           const reference=document.createElement('p');
           reference.textContent=value.repository+' · '+value.commit+' · '+value.path;
           const text=document.createElement('pre');
@@ -603,6 +742,7 @@
         finally { read.disabled=false; }
       };
       sourceControls.append(commit,path,read);
+      if (provider.mode!=='DISABLED') sourceControls.append(includeLabel);
     }
     if (provider.mode==='DISABLED') {
       $('ai-form').replaceChildren(sourceControls);
@@ -614,16 +754,29 @@
       blocks.add(new Option(tr('Block ','Блок ')+(index+1),block.id));
     const skill=document.createElement('select');
     skill.setAttribute('aria-label',tr('AI skill version','Версия навыка AI'));
-    skills.forEach((value,index)=>skill.add(new Option(value.title+' · v'+value.version,index)));
+    skills.forEach((value,index)=>skill.add(new Option(value.title+' · v'+value.version+
+      (value.projectOverride ? ' · '+tr('project override','настройка проекта') : ''),index)));
     const run=document.createElement('button');
     run.textContent=provider.mode==='REMOTE'
       ? tr('Send this block to remote AI','Отправить этот блок внешнему AI')
       : tr('Generate proposal','Получить предложение');
+    let diagnostic;
+    prepareAiFix=(block, finding)=>{
+      if (spec!==active || ![...blocks.options].some(option=>option.value===block)) return;
+      diagnostic=finding;
+      blocks.value=block;
+      $('ai-tools').open=true;
+      run.focus();
+      feedback(tr('Review the selected block and run the skill to draft a fix.',
+        'Проверьте выбранный блок и запустите навык для черновика исправления.'));
+    };
+    blocks.onchange=()=>{ diagnostic=undefined; };
     run.onclick=async ()=>{
-      if (spec!==active || dirty || saving || liveEditor || accessLost) return feedback(tr('Save the RFC before requesting AI.','Сохраните RFC перед запросом к AI.'));
+      if (spec!==active || dirty || saving || accessLost) return feedback(tr('Save the RFC before requesting AI.','Сохраните RFC перед запросом к AI.'));
       const selected=skills[Number(skill.value)];
       const block=blocks.value;
       const revision=spec.version;
+      const source=baseDocument.blocks.find(item=>item.id===block)?.markdown;
       run.disabled=true;
       const preview=$('ai-preview');
       preview.replaceChildren();
@@ -639,7 +792,8 @@
       try {
         const response=await request(endpoint()+'/ai-stream',{method:'POST',signal:abort.signal,
           headers:{'Content-Type':'application/json'},body:JSON.stringify({
-            revision,block,skill:selected.key,version:selected.version,allowRemote:provider.mode==='REMOTE'
+            revision,block,skill:selected.key,version:selected.version,allowRemote:provider.mode==='REMOTE',
+            source:includeSource.checked ? verifiedSource : undefined,diagnostic
           })});
         let proposal;
         const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -668,13 +822,41 @@
         const replacement=document.createElement('textarea');
         replacement.setAttribute('aria-label',tr('AI proposed Markdown','Markdown от AI'));
         replacement.value=proposal.markdown;
+        const changes=document.createElement('details');
+        const changesTitle=document.createElement('summary');
+        changesTitle.textContent=tr('Compare proposed Markdown','Сравнить предложенный Markdown');
+        const diff=document.createElement('pre');
+        changes.append(changesTitle,diff);
+        const showDiff=()=>{
+          const {start,end,insertion}=SpecEditor.markdownChange(source,replacement.value);
+          const removed=document.createElement('del');
+          const added=document.createElement('ins');
+          removed.textContent=source.slice(start,end);
+          added.textContent=insertion;
+          diff.replaceChildren(removed,added);
+        };
+        replacement.oninput=showDiff;
+        showDiff();
         const info=document.createElement('p');
         info.textContent=selected.title+' · v'+proposal.version+' · '+tr('redactions','замены')+': '+proposal.redactions;
         const accept=document.createElement('button');
-        accept.textContent=tr('Accept AI proposal','Принять предложение AI');
+        accept.textContent=liveEditor
+          ? tr('Share AI proposal','Отправить предложение AI в общий черновик')
+          : tr('Accept AI proposal','Принять предложение AI');
         accept.onclick=()=>{
-          if (spec!==active || spec.version!==revision || dirty || saving || liveEditor || accessLost)
+          if (spec!==active || spec.version!==revision || dirty || saving || accessLost)
             return feedback(tr('The RFC changed. Generate a new proposal.','RFC изменился. Получите новое предложение.'));
+          if (liveEditor) {
+            if (liveEditor.value(block)!==source)
+              return feedback(tr('The proposed fragment changed.','Предложенный фрагмент изменился.'));
+            const {start,end,insertion}=SpecEditor.markdownChange(source,replacement.value);
+            if ((start===end && !insertion) ||
+                !liveEditor.addDiscussion(block,start,end,insertion,'pending',null,null,proposal.run))
+              return feedback(tr('This change could not be shared.','Не удалось отправить эту правку.'));
+            preview.replaceChildren();
+            feedback(tr('AI proposal shared for review.','Предложение AI отправлено на рассмотрение.'));
+            return;
+          }
           const target=spec.document.blocks.find(item=>item.id===block);
           if (!target || replacement.value.length>200000) return;
           target.markdown=replacement.value;
@@ -685,7 +867,37 @@
         const reject=document.createElement('button');
         reject.textContent=tr('Discard AI proposal','Отменить предложение AI');
         reject.onclick=()=>preview.replaceChildren();
-        preview.append(info,replacement,accept,reject);
+        const ops=document.createElement('details');
+        const opsTitle=document.createElement('summary');
+        opsTitle.textContent=tr('Stage architecture operations','Добавить операции архитектуры в набор');
+        const opsInput=document.createElement('textarea');
+        opsInput.setAttribute('aria-label',tr('Reviewed Change Set JSON','Проверенный JSON операций набора'));
+        const fenced=/^```(?:json|sddp-operations)\s*\n(\s*\[[\s\S]*?\])\s*\n```/m.exec(proposal.markdown);
+        opsInput.value=fenced?.[1] ?? '';
+        const check=document.createElement('button');
+        check.textContent=tr('Stage and run Architecture Health','Добавить и запустить проверку архитектуры');
+        const result=document.createElement('pre');
+        check.onclick=async ()=>{
+          if (spec!==active || spec.version!==revision || dirty || saving || liveEditor || accessLost) return;
+          check.disabled=true;
+          try {
+            const operations=JSON.parse(opsInput.value);
+            if (!Array.isArray(operations) || !operations.length)
+              throw Error(tr('Enter a JSON array of operations.','Введите JSON-массив операций.'));
+            const set=$('baselines').value;
+            if (!set) throw Error(tr('Capture an architecture baseline first.','Сначала сохраните базу архитектуры.'));
+            const report=await (await request(projectBase()+'/change-sets/'+set+'/ai-operations',{
+              method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+                run:proposal.run,revision,environment:window.SDDP.state.environment,operations
+              })
+            })).json();
+            result.textContent=report.policyVersion+' · '+Object.entries(report.totals).map(([key,count])=>key+': '+count).join(' · ')
+              +'\n'+report.findings.map(({finding})=>[finding.status,finding.code,finding.source].join(' · ')).join('\n');
+          } catch(e) { result.textContent=e.message; }
+          finally { check.disabled=false; }
+        };
+        ops.append(opsTitle,opsInput,check,result);
+        preview.append(info,replacement,changes,accept,reject,ops);
       } catch (e) {
         if (aiRequest===abort) {
           preview.replaceChildren();
@@ -848,7 +1060,7 @@
         const box=document.createElement('section');
         box.className='card';
         const paragraph=document.createElement('p');
-        paragraph.textContent=item.state+' · '+item.text+(item.pointer ? ' · '+item.pointer : '');
+        paragraph.textContent=(item.aiRun ? 'AI · ' : '')+item.state+' · '+item.text+(item.pointer ? ' · '+item.pointer : '');
         box.append(paragraph);
         const select=document.createElement('button');
         select.textContent=item.attached ? tr('Select anchor','Перейти к фрагменту') : tr('Anchor changed','Фрагмент изменён');
@@ -1004,7 +1216,7 @@
     const sets = await (await request(endpoint()+'/change-sets')).json();
     if (spec !== active) return;
     $('baselines').replaceChildren(...sets.map(item => new Option(
-      'v'+item.spec_version+' · '+new Date(item.created_at).toLocaleString(), item.id)));
+      'v'+item.spec_version+' · '+new Date(item.created_at).toLocaleString()+' · '+item.status, item.id)));
     if (selected) $('baselines').value = selected;
     $('compare').disabled = !sets.length;
     $('baselines').hidden = !sets.length;
@@ -1028,7 +1240,8 @@
     const option = (value,label) => ({value,label});
     const nodeOptions = graph.nodes.map(node=>option(node.id,node.name));
     const nodeName = id => graph.nodes.find(n=>n.id===id)?.name ?? id;
-    const availableApis = [...apis,...proposals.filter(p=>p.operation==='ADD_API_VERSION')];
+    const remainingApis = apis.filter(api=>!proposals.some(p=>p.id===api.id && p.operation==='DELETE_API_VERSION'));
+    const availableApis = [...remainingApis,...proposals.filter(p=>p.operation==='ADD_API_VERSION')];
     const apiOptions = items => items.map(api=>option(api.id,nodeName(api.serviceId)+' · '+api.name+' v'+api.version));
     function form(title, fields, payload) {
       const section = document.createElement('details');
@@ -1094,7 +1307,13 @@
         connectionSettings:{host:values.host,port:Number(values.port),target_endpoint:values.endpoint}}};
     });
     const editable = graph.edges.filter(edge=>!proposals.some(p=>p.id===edge.id));
+    if (remainingApis.length) form(tr('Remove API version','Удалить версию API'),[
+      ['api','API',apiOptions(remainingApis)]
+    ], values=>({connectionId:values.api,deletion:'DELETE_API_VERSION'}));
     if (editable.length) {
+      form(tr('Remove connection','Удалить связь'),[
+        ['edge',tr('Connection','Связь'),editable.map(e=>option(e.id,nodeName(e.source)+' → '+nodeName(e.target)+' · '+e.targetApi))]
+      ], values=>({connectionId:values.edge,deletion:'DELETE_CONNECTION'}));
       const mappingForm = form(tr('Change mapping','Изменить маппинг'),[
         ['edge',tr('Connection','Связь'),editable.map(e=>option(e.id,nodeName(e.source)+' → '+nodeName(e.target)+' · '+e.targetApi))],
         ['mapping',tr('Mapping rules (JSON)','Правила маппинга (JSON)'),{json:'null'}]
@@ -1153,12 +1372,27 @@
         ? tr('Changed objects: ','Изменено объектов: ')+result.changes.length
         : tr('Architecture unchanged.', 'Архитектура не изменилась.');
       if (result.stale && !compared && result.proposals.length) {
+        const resolutions = document.createElement('fieldset');
+        const legend = document.createElement('legend');
+        legend.textContent = tr('Omit from the rebased draft', 'Исключить из черновика на новой базе');
+        resolutions.append(legend);
+        for (const proposal of result.proposals) {
+          const label = document.createElement('label');
+          const omit = document.createElement('input');
+          omit.type = 'checkbox';
+          omit.value = proposal.id;
+          label.append(omit, proposal.operation+' · '+(proposal.targetApi ?? proposal.name ?? proposal.id));
+          resolutions.append(label);
+        }
         const rebase = document.createElement('button');
         rebase.textContent = tr('Rebase proposals', 'Перенести предложения на новую базу');
         rebase.onclick = async () => {
           rebase.disabled = true;
           try {
-            const response = await window.SDDP.sessionFetch(projectBase()+'/change-sets/'+id+'/rebase', {method:'POST'});
+            const options = new URLSearchParams();
+            for (const omit of resolutions.querySelectorAll('input:checked')) options.append('discard',omit.value);
+            const query = options.size ? '?'+options : '';
+            const response = await window.SDDP.sessionFetch(projectBase()+'/change-sets/'+id+'/rebase'+query, {method:'POST'});
             const body = await response.json();
             if (!response.ok) {
               const fallback = response.status === 409
@@ -1176,7 +1410,7 @@
             rebase.disabled = false;
           }
         };
-        container.append(rebase);
+        container.append(resolutions,rebase);
       }
       for (const edge of result.proposals) {
         const proposed = document.createElement('pre');
@@ -1211,7 +1445,7 @@
         const route = projectBase()+'/change-sets/'+id;
         const proposals = result.proposals.filter(p=>p.environment===env);
         const edges = new Map(graph.edges.map(edge=>[edge.id,edge]));
-        proposals.forEach(edge=>edges.set(edge.id,edge));
+        proposals.forEach(edge=>edges.set(edge.id,{...edges.get(edge.id),...edge}));
         $('graph').hidden = false;
         const filter = document.createElement('label');
         const relatedOnly = document.createElement('input');
@@ -1230,8 +1464,9 @@
               .map(n=>({id:n.id,label:(marked.has(n.id) ? '⚠ ' : '')+n.name,kind:n.serviceType.toLowerCase()})),
             edges:[...edges.values()].filter(e=>!relatedOnly.checked || e.operation)
               .map(e=>({id:e.id,source:e.source,target:e.target,
-                label:(e.operation ? (e.operation==='ADD_CONNECTION' ? '+ ' : '~ ') : '')+(e.targetApi ?? e.transportType),
-                kind:e.operation ? 'warn' : ''}))
+                label:({ADD_CONNECTION:'+ ',DELETE_CONNECTION:'− ',REBIND_TARGET:'~ ',UPDATE_MAPPING:'~ '}[e.operation] ?? '')+
+                  (e.targetApi ?? e.transportType),
+                kind:e.operation==='DELETE_CONNECTION' ? 'error' : e.operation ? 'warn' : ''}))
           }}));
         };
         relatedOnly.onchange = showGraph;
@@ -1260,7 +1495,7 @@
             const query='?environment='+encodeURIComponent(env);
             const checkedVersion=spec.version;
             const [health,impact]=await Promise.all([
-              request(route+'/health'+query+'&revision='+checkedVersion).then(response=>response.json()),
+              request(route+'/health/runs'+query+'&revision='+checkedVersion,{method:'POST'}).then(response=>response.json()),
               request(route+'/impact').then(response=>response.json())
             ]);
             if (!container.contains(checks) || spec.version!==checkedVersion) return;
@@ -1272,10 +1507,28 @@
             const heading=document.createElement('h3');
             heading.textContent=tr('Architecture Health','Состояние архитектуры');
             const detail=document.createElement('p');
-            detail.textContent=env+' · v'+health.revision+' · '+new Date(health.checkedAt).toLocaleString()
+            detail.textContent=env+' · v'+health.revision+' · '+health.policyVersion+' · '+new Date(health.checkedAt).toLocaleString()
               +' · '+Object.entries(health.totals).map(([key,value])=>key+': '+value).join(' · ');
             const list=document.createElement('ul');
-            report.append(heading,detail,list);
+            const history=document.createElement('details');
+            const historyTitle=document.createElement('summary');
+            historyTitle.textContent=tr('Check history','История проверок');
+            const runs=document.createElement('ul');
+            history.append(historyTitle,runs);
+            history.ontoggle=async ()=>{
+              if (!history.open) return;
+              try {
+                const entries=await (await request(route+'/health/runs')).json();
+                runs.replaceChildren(...entries.map(entry=>{
+                  const li=document.createElement('li');
+                  li.textContent=new Date(entry.checkedAt).toLocaleString()+' · '+entry.environment+
+                    ' · v'+entry.revision+' · '+entry.policyVersion+' · '+
+                    Object.entries(entry.totals).map(([key,value])=>key+': '+value).join(' · ');
+                  return li;
+                }));
+              } catch(e) { feedback(e.message); }
+            };
+            report.append(heading,detail,history,list);
             for (const {finding,blocks,graphObject} of health.findings) {
               const row=document.createElement('li');
               row.textContent=[finding.status,finding.code,finding.source,finding.recommendation].filter(Boolean).join(' · ');
@@ -1286,6 +1539,13 @@
                   showTab(tabs[0]);
                   [...$('fields').children].find(element=>element.dataset.blockId===id)?.scrollIntoView({block:'center'});
                 };
+                const fix=document.createElement('button');
+                fix.textContent=tr('Fix with AI','Исправить с AI');
+                fix.onclick=()=>{
+                  showTab(tabs[0]);
+                  prepareAiFix?.(id,{changeSet:health.changeSet,code:finding.code,source:finding.source});
+                };
+                if (prepareAiFix && finding.status==='VIOLATION') row.append(' ',fix);
                 row.append(' ',link);
               }
               if (graphObject) {
@@ -1309,6 +1569,27 @@
                   ? tr('Potential upstream impact','Возможное косвенное влияние')
                   : tr('Direct dependency','Прямая зависимость'))+
                 ' · '+tr('mapping rules','правила маппинга')+': '+item.mapping_rules;
+              if (item.path?.length) row.append(' · '+[
+                ...item.path.map(step=>step.consumer),item.path.at(-1).provider
+              ].join(' → '));
+              if (item.mapping_fields?.length) row.append(' · '+item.mapping_fields.map(field=>
+                [field.from,field.to].filter(Boolean).join(' → ')).join(', '));
+              for (const reference of item.rfcs ?? []) {
+                const link=document.createElement('a');
+                link.href='/specifications.html?'+new URLSearchParams({projectId:window.SDDP.state.projectId,
+                  specification:reference.spec_id,environment:item.environment,connection:reference.connection_id});
+                link.textContent=reference.requirement_key+' · '+reference.title;
+                row.append(' · ',link);
+              }
+              for (const owner of item.owners ?? []) {
+                const label=tr('Owner','Владелец')+': '+owner.name;
+                if (owner.url) {
+                  const link=document.createElement('a');
+                  link.href=owner.url;
+                  link.textContent=label;
+                  row.append(' · ',link);
+                } else row.append(' · '+label);
+              }
               list.append(row);
             }
             container.querySelector('[data-check-report]')?.remove();
@@ -1357,6 +1638,9 @@
         const item = change.current || change.before;
         title.textContent = (!change.before ? '+ ' : !change.current ? '− ' : '~ ')+
           change.collection+' · '+(item.name || item.code || change.id);
+        if (change.affectedEnvironments?.length) {
+          title.textContent += ' · '+tr('Used in ', 'Используется в ')+change.affectedEnvironments.join(', ');
+        }
         const text = document.createElement('pre');
         text.textContent = JSON.stringify(change.before,null,2)+'\n→\n'+JSON.stringify(change.current,null,2);
         row.append(title,text);
@@ -1390,6 +1674,7 @@
       dirty = false;
       etag = response.headers.get('etag');
       $('name').textContent = spec.title;
+      $('document-status').textContent = spec.status;
       $('versions').replaceChildren(...history.map(r => new Option('v' + r.version + ' · ' + r.author,r.version)));
       $('versions').value = spec.version;
       compared = old ? latest : null;
@@ -1450,6 +1735,57 @@
       return button;
     }));
   }
+
+  $('knowledge-label').textContent=tr('Search project knowledge','Поиск по знаниям проекта');
+  $('knowledge-submit').textContent=tr('Search','Найти');
+  $('knowledge-search').onsubmit=async event=>{
+    event.preventDefault();
+    const project=projectBase();
+    const q=encodeURIComponent($('knowledge-query').value.trim());
+    const output=$('knowledge-results');
+    $('knowledge-submit').disabled=true;
+    try {
+      const [documents,knowledge]=await Promise.all([
+        request(project+'/specifications/search?q='+q).then(response=>response.json()),
+        request(project+'/knowledge/search?q='+q).then(response=>response.json())
+      ]);
+      if (project!==projectBase()) return;
+      output.replaceChildren();
+      const projectId=window.SDDP.state.projectId;
+      const url=(page,params)=>'/' + page + '.html?'+new URLSearchParams({projectId,...params});
+      for (const result of [...documents,...knowledge]) {
+        const row=document.createElement('li');
+        if (result.kind==='GLOSSARY' || result.kind==='STANDARD') {
+          const entry=document.createElement('details');
+          const title=document.createElement('summary');
+          title.textContent=result.title+' · '+result.kind;
+          entry.append(title);
+          entry.ontoggle=async ()=>{
+            if (!entry.open || entry.children.length>1) return;
+            try {
+              const value=await (await request(project+'/knowledge/'+encodeURIComponent(result.id))).json();
+              const text=document.createElement('pre');
+              text.textContent=value.content;
+              entry.append(text);
+            } catch(e) { feedback(e.message); }
+          };
+          row.append(entry);
+        } else {
+          const link=document.createElement('a');
+          link.href=result.kind==='SERVICE' ? url('service',{serviceId:result.id})
+            : result.kind==='API' ? url('api',{serviceId:result.service_id,apiId:result.id})
+            : result.kind==='CONNECTION' ? url('graph',{environment:result.excerpt,connection:result.id})
+            : url('specifications',{specification:result.id});
+          link.textContent=result.title;
+          row.append(link);
+        }
+        if (result.excerpt) row.append(' · '+result.excerpt);
+        output.append(row);
+      }
+      if (!output.childElementCount) feedback(tr('No matching entries','Совпадений нет'));
+    } catch(e) { feedback(e.message); }
+    finally { $('knowledge-submit').disabled=false; }
+  };
 
   $('create').onsubmit = async event => {
     event.preventDefault();

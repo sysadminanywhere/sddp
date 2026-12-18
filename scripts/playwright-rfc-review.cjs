@@ -3,13 +3,13 @@ const {chromium}=require('playwright');
 
 (async()=>{
   const origin=new URL(process.env.SDDP_TEST_ORIGIN);
-  assert.equal(origin.origin,'http://127.0.0.1:18746');
+  assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
   const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
   const pages=[];
   let projectPath;
   const login=async subject=>{
     const context=await browser.newContext({baseURL:origin.origin});
-    await context.addCookies([{name:'fixture_subject',value:subject,url:'http://127.0.0.1:18745'}]);
+    await context.addCookies([{name:'fixture_subject',value:subject,url:origin.origin}]);
     const page=await context.newPage();
     pages.push(page);
     await page.goto('/');
@@ -34,6 +34,9 @@ const {chromium}=require('playwright');
     const spec=await send(owner,projectPath+'/specifications',{title:'Shared review'});
     const source=await send(owner,projectPath+'/services',{name:'Orders',serviceType:'CORE'});
     const target=await send(owner,projectPath+'/services',{name:'Billing',serviceType:'CORE'});
+    await send(owner,projectPath+'/services/'+target.id+'/owner',{name:'Billing team',url:'https://example.test/team'},'PUT');
+    await send(owner,projectPath+'/knowledge/billing-standard',{kind:'STANDARD',title:'Billing standard',content:'Use minor currency units.'},'PUT');
+    await send(owner,projectPath+'/knowledge/billing-glossary',{kind:'GLOSSARY',title:'Billing glossary',content:'Payment: a movement of funds.'},'PUT');
     const contract=await send(owner,projectPath+'/services/'+target.id+'/apis',{
       name:'pay',version:'1',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object',properties:{}}
     });
@@ -48,8 +51,17 @@ const {chromium}=require('playwright');
       await page.getByRole('tab',{name:'Reviews'}).click();
     };
     await open(owner);
+    await owner.getByRole('searchbox',{name:'Search project knowledge'}).fill('Billing');
+    await owner.getByRole('button',{name:'Search',exact:true}).click();
+    const knowledge=owner.locator('#knowledge-results');
+    await knowledge.getByRole('link',{name:'Billing',exact:true}).waitFor();
+    await knowledge.getByText('Billing standard · STANDARD',{exact:true}).click();
+    await knowledge.locator('details pre').getByText('Use minor currency units.',{exact:true}).waitFor();
+    await knowledge.getByText('Billing glossary · GLOSSARY',{exact:true}).waitFor();
     await owner.getByRole('button',{name:'Submit for review'}).click();
     await owner.locator('#reviews-panel').getByText('IN_REVIEW',{exact:true}).waitFor();
+    await owner.getByText('Pending approvals · Analyst, Tech lead',{exact:true}).waitFor();
+    await owner.getByRole('link',{name:'Billing team'}).waitFor();
     for (const [page,role] of [[analyst,'ANALYST'],[lead,'TECH_LEAD']]) {
       await open(page);
       await page.getByRole('combobox',{name:'Reviewer role'}).selectOption(role);

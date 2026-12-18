@@ -11,8 +11,10 @@ import tools.jackson.databind.*;
 /** GitLab and YouTrack API calls for an explicitly confirmed delivery plan. */
 @Service
 public class RfcDeliveryAdapters {
-    public record Destination(String gitlab,String repository,String branch,String baseSha,String youtrack,String issueProject) {}
-    public record Target(String gitlab,String repository,String branch,String youtrack,String issueProject) {}
+    public record Destination(String gitlab,String repository,String branch,String baseSha,String youtrack,String issueProject,
+                              String gitProvider,String issueProvider) {}
+    public record Target(String gitlab,String repository,String branch,String youtrack,String issueProject,
+                         String gitProvider,String issueProvider) {}
     public record Outcome(String url, boolean found, String sourceSha) {
         Outcome(String url, boolean found) { this(url,found,null); }
     }
@@ -24,12 +26,16 @@ public class RfcDeliveryAdapters {
 
     private final ObjectMapper json;
     private final String gitlab,repository,branch,gitlabToken,youtrack,issueProject,youtrackToken,allowedProject;
+    private final String gitProvider,issueProvider,jiraUser;
 
     public RfcDeliveryAdapters(ObjectMapper json,@Value("${sddp.delivery.project:}") String allowedProject,
         @Value("${sddp.delivery.gitlab-url:}") String gitlab,@Value("${sddp.delivery.gitlab-repository:}") String repository,
         @Value("${sddp.delivery.gitlab-branch:main}") String branch,@Value("${sddp.delivery.gitlab-token:}") String gitlabToken,
         @Value("${sddp.delivery.youtrack-url:}") String youtrack,@Value("${sddp.delivery.youtrack-project:}") String issueProject,
-        @Value("${sddp.delivery.youtrack-token:}") String youtrackToken) {
+        @Value("${sddp.delivery.youtrack-token:}") String youtrackToken,
+        @Value("${sddp.delivery.git-provider:GITLAB}") String gitProvider,
+        @Value("${sddp.delivery.issue-provider:YOUTRACK}") String issueProvider,
+        @Value("${sddp.delivery.jira-user:}") String jiraUser) {
         this.json=json;
         this.allowedProject=allowedProject;
         this.gitlab=base(gitlab);
@@ -39,6 +45,15 @@ public class RfcDeliveryAdapters {
         this.youtrack=base(youtrack);
         this.issueProject=issueProject;
         this.youtrackToken=youtrackToken;
+        this.gitProvider=gitProvider;
+        this.issueProvider=issueProvider;
+        this.jiraUser=jiraUser;
+        if (!Set.of("GITLAB","GITHUB").contains(gitProvider) || !Set.of("YOUTRACK","JIRA").contains(issueProvider))
+            throw new IllegalArgumentException("Invalid delivery provider");
+        if ("GITHUB".equals(gitProvider) && !repository.matches("[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+"))
+            throw new IllegalArgumentException("GitHub repository requires owner/repository");
+        if ("JIRA".equals(issueProvider) && !issueProject.matches("[A-Z][A-Z0-9]{1,39}"))
+            throw new IllegalArgumentException("Invalid Jira project key");
     }
 
     private static String base(String raw) {
@@ -55,14 +70,14 @@ public class RfcDeliveryAdapters {
             && !youtrackToken.isBlank();
     }
 
-    public Target target() { return new Target(gitlab,repository,branch,youtrack,issueProject); }
+    public Target target() { return new Target(gitlab,repository,branch,youtrack,issueProject,gitProvider,issueProvider); }
 
     public Destination destination(boolean publishGitLab) {
-        String head=publishGitLab ? gitGet("/repository/branches/"+encode(branch),false)
-            .path("commit").path("id").asText("") : "";
+        String head=publishGitLab ? ("GITHUB".equals(gitProvider) ? githubHead(branch,false).path("object").path("sha").asText()
+            : gitGet("/repository/branches/"+encode(branch),false).path("commit").path("id").asText("")) : "";
         if (publishGitLab && !head.matches("[0-9a-f]{40,64}"))
             throw new RemoteFailure("GitLab did not return a valid target SHA",true);
-        return new Destination(gitlab,repository,branch,head,youtrack,issueProject);
+        return new Destination(gitlab,repository,branch,head,youtrack,issueProject,gitProvider,issueProvider);
     }
 
     public Outcome gitlab(JsonNode plan,String marker,boolean reconcileOnly,boolean resumeAfterCommit,Runnable beforeMergeRequest) {
@@ -107,8 +122,10 @@ public class RfcDeliveryAdapters {
     public record RepositoryFile(String content,String lastCommit) {}
 
     public RepositoryFile openApiAt(String sha) {
-        var file=gitGet("/repository/files/openapi.yaml?ref="+encode(sha),false);
-        String commit=file.path("last_commit_id").asText();
+        boolean github="GITHUB".equals(gitProvider);
+        var file=github ? githubGet("/contents/openapi.yaml?ref="+encode(sha),false)
+            : gitGet("/repository/files/openapi.yaml?ref="+encode(sha),false);
+        String commit=file.path(github ? "sha" : "last_commit_id").asText();
         if (!"base64".equals(file.path("encoding").asText()) || !commit.matches("[0-9a-f]{40,64}"))
             throw new RemoteFailure("GitLab did not return valid OpenAPI file metadata",true);
         try {
@@ -132,6 +149,104 @@ public class RfcDeliveryAdapters {
         return new Outcome(issueLink(issue),true);
     }
 
+    public Outcome github(JsonNode plan,String marker,boolean reconcileOnly,boolean resumeAfterCommit,Runnable beforePullRequest) {
+        String source="sddp/"+marker;
+        String base=plan.path("destination").path("branch").asText();
+        String pinned=plan.path("destination").path("baseSha").asText();
+        String owner=repository.substring(0,repository.indexOf('/'));
+        var pulls=githubGet("/pulls?state=all&head="+encode(owner+":"+source)+"&base="+encode(base),false);
+        if (!pulls.isArray()) throw new RemoteFailure("Unexpected GitHub pull request response",false);
+        String evidence="SDDP delivery marker: "+marker;
+        for (var pull : pulls) {
+            if (pull.path("body").asText().lines().anyMatch(evidence::equals)) return pullRequest(pull);
+        }
+        if (!pulls.isEmpty()) throw new RemoteFailure("Unexpected GitHub pull request during reconciliation",false);
+        var ref=githubHead(source,true);
+        if (ref!=null) {
+            var commit=githubGet("/git/commits/"+requiredSha(ref.path("object").path("sha")),false);
+            if (!evidence.equals(commit.path("message").asText())
+                || !pinned.equals(commit.path("parents").path(0).path("sha").asText()))
+                throw new RemoteFailure("GitHub branch exists with different content",false);
+        }
+        if (reconcileOnly && (!resumeAfterCommit || ref==null)) return new Outcome(null,false);
+        if (!pinned.equals(requiredSha(githubHead(base,false).path("object").path("sha"))))
+            throw new RemoteFailure("GitHub target branch moved. Prepare a new delivery plan.",true);
+        if (ref==null) {
+            String baseTree=requiredSha(githubGet("/git/commits/"+pinned,false).path("tree").path("sha"));
+            var entries=new ArrayList<Map<String,String>>();
+            for (var file : plan.path("files")) entries.add(Map.of("path",file.path("path").asText(),
+                "mode","100644","type","blob","content",file.path("content").asText()));
+            String tree=requiredSha(githubPost("/git/trees",Map.of("base_tree",baseTree,"tree",entries)).path("sha"));
+            String commit=requiredSha(githubPost("/git/commits",Map.of("tree",tree,"parents",List.of(pinned),
+                "message",evidence)).path("sha"));
+            githubPost("/git/refs",Map.of("ref","refs/heads/"+source,"sha",commit));
+        }
+        beforePullRequest.run();
+        return pullRequest(githubPost("/pulls",Map.of("base",base,"head",source,"body",evidence,
+            "title","SDDP RFC delivery")));
+    }
+
+    public Outcome jira(JsonNode action,String marker,boolean reconcileOnly) {
+        if (!marker.matches("[a-z0-9-]{1,120}")) throw new RemoteFailure("Invalid Jira delivery marker",true);
+        var response=jiraPost("/rest/api/3/search/jql",Map.of("jql","project = "+issueProject+" AND labels = \""+marker+"\"",
+            "fields",List.of("labels","project"),"maxResults",20));
+        var issues=response.path("issues");
+        if (!issues.isArray() || response.hasNonNull("nextPageToken"))
+            throw new RemoteFailure("Unexpected Jira reconciliation response",false);
+        var matches=new ArrayList<JsonNode>();
+        for (var issue : issues) {
+            if (!issueProject.equals(issue.path("fields").path("project").path("key").asText())) continue;
+            for (var label : issue.path("fields").path("labels")) {
+                if (marker.equals(label.asText())) { matches.add(issue); break; }
+            }
+        }
+        if (matches.size()>1) throw new RemoteFailure("Multiple Jira issues match the delivery marker",false);
+        if (!matches.isEmpty()) return jiraIssue(matches.getFirst());
+        if (reconcileOnly) return new Outcome(null,false);
+        var paragraphs=new ArrayList<Object>();
+        for (String line : action.path("description").asText().lines().filter(part->!part.isBlank()).toList())
+            paragraphs.add(Map.of("type","paragraph","content",List.of(Map.of("type","text","text",line))));
+        paragraphs.add(Map.of("type","paragraph","content",List.of(Map.of("type","text","text","SDDP delivery marker: "+marker))));
+        return jiraIssue(jiraPost("/rest/api/3/issue",Map.of("fields",Map.of("summary",action.path("summary").asText(),
+            "project",Map.of("key",issueProject),"issuetype",Map.of("name","Task"),"labels",List.of(marker),
+            "description",Map.of("type","doc","version",1,"content",paragraphs)))));
+    }
+
+    private Outcome jiraIssue(JsonNode issue) {
+        String key=issue.path("key").asText();
+        if (!key.matches(java.util.regex.Pattern.quote(issueProject)+"-[0-9]+"))
+            throw new RemoteFailure("Jira returned an unexpected issue key",false);
+        return new Outcome(youtrack+"/browse/"+key,true);
+    }
+
+    private Outcome pullRequest(JsonNode pull) {
+        String web="https://api.github.com".equals(gitlab) ? "https://github.com" : gitlab;
+        String link=trustedLink(web,pull.path("html_url").asText());
+        if (!URI.create(link).getPath().matches("/"+java.util.regex.Pattern.quote(repository)+"/pull/[0-9]+"))
+            throw new RemoteFailure("GitHub returned an unexpected repository link",false);
+        return new Outcome(link,true,requiredSha(pull.path("head").path("sha")));
+    }
+
+    private static String requiredSha(JsonNode value) {
+        String sha=value.asText();
+        if (!sha.matches("[0-9a-f]{40,64}")) throw new RemoteFailure("Invalid repository SHA",false);
+        return sha;
+    }
+
+    private JsonNode githubHead(String branch,boolean missing) {
+        return githubGet("/git/ref/heads/"+encode(branch).replace("%2F","/"),missing);
+    }
+
+    private JsonNode githubGet(String path,boolean missing) { return call(githubRoot()+path,gitlabToken,null,missing); }
+    private JsonNode githubPost(String path,Object payload) { return call(githubRoot()+path,gitlabToken,payload,false); }
+    private String githubRoot() { return gitlab+"/repos/"+repository; }
+
+    private JsonNode jiraPost(String path,Object payload) {
+        String auth=jiraUser.isBlank() ? "Bearer "+youtrackToken : "Basic "+Base64.getEncoder()
+            .encodeToString((jiraUser+":"+youtrackToken).getBytes(StandardCharsets.UTF_8));
+        return callAuthorized(youtrack+path,auth,payload,false);
+    }
+
     private String issueLink(JsonNode issue) {
         String id=issue.path("idReadable").asText();
         if (!id.matches("[A-Za-z0-9_.-]{1,120}")) throw new RemoteFailure("YouTrack returned an invalid issue ID",false);
@@ -153,14 +268,19 @@ public class RfcDeliveryAdapters {
     private static String encode(String text) { return URLEncoder.encode(text,StandardCharsets.UTF_8); }
 
     private JsonNode call(String url,String token,Object payload,boolean missing) {
+        return callAuthorized(url,"Bearer "+token,payload,missing);
+    }
+
+    private JsonNode callAuthorized(String url,String authorization,Object payload,boolean missing) {
         HttpURLConnection connection=null;
         try {
             connection=(HttpURLConnection)URI.create(url).toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(20000);
-            connection.setRequestProperty("Authorization","Bearer "+token);
+            connection.setRequestProperty("Authorization",authorization);
             connection.setRequestProperty("Accept","application/json");
+            connection.setRequestProperty("User-Agent","SDDP-delivery");
             if (payload!=null) {
                 connection.setRequestMethod("POST");
                 connection.setDoOutput(true);

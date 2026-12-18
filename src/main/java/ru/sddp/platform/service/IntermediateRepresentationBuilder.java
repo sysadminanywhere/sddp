@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.sddp.platform.api.ApiModels;
 import ru.sddp.platform.domain.ServiceApi;
 import ru.sddp.platform.domain.ServiceType;
-import ru.sddp.platform.domain.TopologyConnection;
 import ru.sddp.platform.repository.ServiceNodeRepository;
 import ru.sddp.platform.repository.TopologyConnectionRepository;
 import ru.sddp.platform.repository.ServiceApiRepository;
@@ -18,6 +17,11 @@ import java.util.stream.Collectors;
 
 @Service
 public class IntermediateRepresentationBuilder {
+    interface TopologyReadView {
+        Collection<ApiModels.Edge> edges();
+        ServiceApi target(ApiModels.Edge edge);
+    }
+
     private static final Set<String> TRANSPORTS = Set.of("REST", "GRPC", "KAFKA", "RABBITMQ");
     private final ProjectService projectService;
     private final ServiceNodeRepository nodes;
@@ -32,27 +36,21 @@ public class IntermediateRepresentationBuilder {
 
     @Transactional(readOnly = true)
     public ApiModels.IrManifest build(UUID projectId, String environment) {
-        return buildProjected(projectId, environment, List.of(), Map.of());
+        return buildProjected(projectId, environment, List.of(), Map.of(), Set.of());
     }
 
     @Transactional(readOnly = true)
     public ApiModels.IrManifest buildProjected(UUID projectId, String environment, List<ApiModels.Edge> proposals,
-                                               Map<UUID,ServiceApi> draftApis) {
+                                               Map<UUID,ServiceApi> draftApis, Set<UUID> removed) {
         var project = projectService.require(projectId);
         String requested = environment == null || environment.isBlank() ? environments.defaultCode(projectId) : environment;
         String code = environments.require(projectId, requested).getCode();
         var allNodes = nodes.findByProjectIdOrderByNameAsc(projectId);
         var names = allNodes.stream().collect(Collectors.toMap(n -> n.getId(), n -> n.getName()));
-        var replacements = proposals.stream().map(ApiModels.Edge::id).collect(Collectors.toSet());
+        var view = topologyView(projectId,code,proposals,draftApis,removed);
         var outgoing = new HashMap<UUID,List<ApiModels.IrConnection>>();
-        for (var edge : connections.findByProjectIdAndEnvironment(projectId, code)) {
-            if (!replacements.contains(edge.getId()))
-                outgoing.computeIfAbsent(edge.getSource().getId(), ignored -> new ArrayList<>()).add(connection(edge));
-        }
-        for (var edge : proposals) {
-            var target = draftApis.get(edge.targetApiId());
-            if (target == null) target = apis.findByIdAndServiceId(edge.targetApiId(),edge.target())
-                .orElseThrow(() -> new IllegalArgumentException("Connection "+edge.id()+" has no target API"));
+        for (var edge : view.edges()) {
+            var target = view.target(edge);
             outgoing.computeIfAbsent(edge.source(), ignored -> new ArrayList<>()).add(connection(
                 names.get(edge.source()), names.get(edge.target()),edge.transportType(),
                 edge.connectionSettings(),edge.mappingRules(),target));
@@ -64,11 +62,38 @@ public class IntermediateRepresentationBuilder {
         return manifest;
     }
 
-    private ApiModels.IrConnection connection(TopologyConnection c) {
-        ServiceApi targetApi = c.getTargetApi();
-        if (targetApi == null) throw new IllegalArgumentException("Connection " + c.getId() + " has no target API");
-        return connection(c.getSource().getName(),c.getTarget().getName(),c.getTransportType(),
-            c.getConnectionSettings(),c.getMappingRules(),targetApi);
+    private TopologyReadView topologyView(UUID projectId, String code, List<ApiModels.Edge> proposals,
+                                          Map<UUID,ServiceApi> draftApis, Set<UUID> removed) {
+        var edges = new LinkedHashMap<UUID,ApiModels.Edge>();
+        var targets = new HashMap<UUID,ServiceApi>(draftApis);
+        for (var connection : connections.findByProjectIdAndEnvironment(projectId,code)) {
+            if (removed.contains(connection.getId())) continue;
+            var target = connection.getTargetApi();
+            UUID targetId = target == null ? null : target.getId();
+            if (target != null) targets.putIfAbsent(targetId,target);
+            edges.put(connection.getId(),new ApiModels.Edge(connection.getId(),connection.getSource().getId(),
+                connection.getTarget().getId(),null,targetId,null,null,connection.getTransportType(),
+                connection.getConnectionSettings(),connection.getMappingRules()));
+        }
+        proposals.forEach(edge -> {
+            edges.remove(edge.id());
+            edges.put(edge.id(),edge);
+        });
+        return new TopologyReadView() {
+            @Override
+            public Collection<ApiModels.Edge> edges() { return edges.values(); }
+
+            @Override
+            public ServiceApi target(ApiModels.Edge edge) {
+                if (edge.targetApiId() != null) {
+                    var target = targets.get(edge.targetApiId());
+                    if (target != null && target.getService().getId().equals(edge.target())) return target;
+                    var persisted = apis.findByIdAndServiceId(edge.targetApiId(),edge.target());
+                    if (persisted.isPresent()) return persisted.get();
+                }
+                throw new IllegalArgumentException("Connection "+edge.id()+" has no target API");
+            }
+        };
     }
 
     private ApiModels.IrConnection connection(String source, String target, String transport,

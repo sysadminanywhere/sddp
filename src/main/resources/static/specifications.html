@@ -32,9 +32,15 @@
       <button id="submit" disabled></button>
     </form>
     <div id="list" class="button-row section-gap"></div>
+    <form id="knowledge-search" class="button-row section-gap">
+      <label id="knowledge-label" for="knowledge-query"></label>
+      <input id="knowledge-query" type="search" minlength="2" maxlength="120" required>
+      <button id="knowledge-submit"></button>
+    </form>
+    <ul id="knowledge-results"></ul>
     <p id="feedback" role="status"></p>
     <section id="workspace" class="card" hidden>
-      <div class="card-head"><h2 id="name"></h2><button class="secondary" id="export">Markdown ↓</button></div>
+      <div class="card-head"><h2 id="name"></h2><span id="document-status"></span><button class="secondary" id="export">Markdown ↓</button></div>
       <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button></div>
       <div class="button-row" role="tablist" aria-label="RFC">
         <button type="button" id="specification-tab" role="tab" aria-controls="specification-panel"></button>

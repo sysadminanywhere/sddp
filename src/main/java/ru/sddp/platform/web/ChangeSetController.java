@@ -30,6 +30,7 @@ public class ChangeSetController {
 
     private final ServiceCatalogService catalog;
     private final EnvironmentService environments;
+    private final ru.sddp.platform.service.ArchitectureImpact architectureImpact;
     private final ru.sddp.platform.service.IntermediateRepresentationBuilder ir;
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager persistence;
@@ -40,7 +41,9 @@ public class ChangeSetController {
 
     public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
                                ServiceCatalogService catalog, EnvironmentService environments,
-                               ru.sddp.platform.service.IntermediateRepresentationBuilder ir) {
+                               ru.sddp.platform.service.IntermediateRepresentationBuilder ir,
+                               ru.sddp.platform.service.ArchitectureImpact architectureImpact) {
+        this.architectureImpact = architectureImpact;
         this.ir = ir;
         this.catalog = catalog;
         this.environments = environments;
@@ -49,12 +52,45 @@ public class ChangeSetController {
         this.json = json;
     }
 
+    @ExceptionHandler(ResponseStatusException.class)
+    org.springframework.http.ResponseEntity<ApiExceptionHandler.Problem> changeSetProblem(ResponseStatusException failure) {
+        return org.springframework.http.ResponseEntity.status(failure.getStatusCode())
+            .body(new ApiExceptionHandler.Problem(failure.getStatusCode().value(),failure.getReason()));
+    }
+
     @GetMapping("/specifications/{specId}/change-sets")
+    @Transactional
     public List<Map<String,Object>> list(@PathVariable UUID projectId,@PathVariable UUID specId) {
+        initializeArchitecture(projectId,specId);
         return db.queryForList("""
-            select id,spec_version,created_at from change_sets
-            where project_id=? and spec_id=? order by created_at desc
-            """,projectId,specId);
+            select c.id,c.spec_version,c.created_at,
+                case when c.trial_result is not null then 'APPLIED'
+                     when c.spec_version<>s.version then 'SUPERSEDED'
+                     when b.model<>sddp_architecture(c.project_id) then 'CONFLICTED'
+                     when exists(select 1 from rfc_reviews r where r.project_id=c.project_id and r.change_set_id=c.id
+                         and r.revision=s.version and r.status='APPROVED' and r.policy_version=?) then 'READY'
+                     else 'DRAFT' end as status
+            from change_sets c join specifications s on s.project_id=c.project_id and s.id=c.spec_id
+            join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
+            where c.project_id=? and c.spec_id=? order by c.created_at desc
+            """,HEALTH_POLICY,projectId,specId);
+    }
+
+    private void initializeArchitecture(UUID projectId, UUID specId) {
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from specifications s where s.project_id=? and s.id=?)
+              and not exists(select 1 from architecture_revisions r where r.project_id=?)
+            """,Boolean.class,projectId,specId,projectId))) return;
+        if (db.queryForList("select id from projects where id=? for update",UUID.class,projectId).isEmpty()) return;
+        db.update("""
+            with initial as materialized (
+                select sddp_architecture(?) as model
+                where not exists(select 1 from architecture_revisions where project_id=?)
+            )
+            insert into architecture_revisions(project_id,digest,model)
+            select ?,encode(sha256(convert_to(model::text,'UTF8')),'hex'),model from initial
+            on conflict(project_id,digest) do nothing
+            """,projectId,projectId,projectId);
     }
 
     @PostMapping("/specifications/{specId}/change-sets")
@@ -85,7 +121,25 @@ public class ChangeSetController {
             """,projectId,projectId,projectId,specId,version);
     }
 
-    public record Difference(String collection,String id,JsonNode before,JsonNode current) {}
+    public record Difference(String collection,String id,JsonNode before,JsonNode current,
+                             List<String> affectedEnvironments) {}
+
+    private Map<String,SortedSet<String>> contractEnvironments(JsonNode original, JsonNode live) {
+        var environmentsByApi = new HashMap<String,SortedSet<String>>();
+        for (var model : List.of(original, live)) {
+            for (var connection : model.path("connections")) {
+                String environment = connection.path("environment").asText("");
+                if (environment.isBlank()) continue;
+                for (String endpoint : List.of("source_api_id", "target_api_id")) {
+                    String apiId = connection.path(endpoint).asText("");
+                    if (!apiId.isBlank()) {
+                        environmentsByApi.computeIfAbsent(apiId, ignored -> new TreeSet<>()).add(environment);
+                    }
+                }
+            }
+        }
+        return environmentsByApi;
+    }
 
     @GetMapping("/specifications/{specId}/architecture-blocks/{setId}")
     public JsonNode architectureBlock(@PathVariable UUID projectId,@PathVariable UUID specId,@PathVariable UUID setId,
@@ -146,7 +200,8 @@ public class ChangeSetController {
 
     @PostMapping("/change-sets/{id}/rebase")
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public Map<String,Object> rebase(@PathVariable UUID projectId,@PathVariable UUID id) {
+    public Map<String,Object> rebase(@PathVariable UUID projectId,@PathVariable UUID id,
+                                    @RequestParam(required=false) Set<UUID> discard) {
         db.queryForList("select id from projects where id=? for update", UUID.class, projectId);
         lock(projectId,id);
         requireDraft(projectId,id);
@@ -157,15 +212,24 @@ public class ChangeSetController {
             """,projectId,id);
         var original = json.readTree((String)source.get("original"));
         var live = json.readTree((String)source.get("live"));
-        var operations = db.queryForList("""
-            select object_id,operation,environment,payload::text as data,proposed::text as projection
+        var storedOperations = db.queryForList("""
+            select object_id,operation,environment,ai_run_id,payload::text as data,proposed::text as projection
             from change_operations where project_id=? and change_set_id=?
-            order by (operation='ADD_API_VERSION') desc, object_id
+            order by case operation when 'ADD_API_VERSION' then 0 when 'DELETE_API_VERSION' then 2 else 1 end, object_id
             """,projectId,id);
+        Set<UUID> omitted = discard == null ? Set.of() : discard;
+        if (!storedOperations.stream().map(row -> row.get("object_id")).collect(java.util.stream.Collectors.toSet())
+                .containsAll(omitted)) {
+            throw new IllegalArgumentException("Only operations in this change set can be discarded");
+        }
+        var operations = storedOperations.stream()
+            .filter(row -> !omitted.contains(row.get("object_id"))).toList();
         for (var operation : operations) {
             var projection = json.readTree((String)operation.get("projection"));
             var payload = json.readTree((String)operation.get("data"));
             checkReference(original,live,"connections",operation.get("object_id").toString());
+            if ("DELETE_API_VERSION".equals(operation.get("operation")))
+                checkReference(original,live,"apis",operation.get("object_id").toString());
             for (String field : List.of("source","target","serviceId"))
                 checkReference(original,live,"services",projection.path(field).asText(""));
             for (String field : List.of("sourceApiId","targetApiId"))
@@ -182,7 +246,10 @@ public class ChangeSetController {
         }
         var destination = capture(projectId,(UUID)source.get("spec_id"),(Long)source.get("spec_version"));
         UUID newId = (UUID)destination.get("id");
-        if (id.equals(newId)) return destination;
+        if (id.equals(newId)) {
+            if (!omitted.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT,"The baseline has not changed");
+            return destination;
+        }
         if (Boolean.TRUE.equals(db.queryForObject("""
             select exists(select 1 from change_operations where project_id=? and change_set_id=?)
             """,Boolean.class,projectId,newId)))
@@ -195,9 +262,14 @@ public class ChangeSetController {
                 case "ADD_CONNECTION" -> new Operation(key,null,json.readValue(data,TopologyRequests.CreateConnectionRequest.class),null,null);
                 case "UPDATE_MAPPING" -> new Operation(key,null,null,json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class),null);
                 case "REBIND_TARGET" -> new Operation(key,json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),null,null,null);
+                case "DELETE_CONNECTION", "DELETE_API_VERSION" -> new Operation(key,null,null,null,null,
+                    Deletion.valueOf((String)operation.get("operation")));
                 default -> throw new IllegalStateException("Unknown draft operation");
             };
             propose(projectId,newId,next);
+            if (operation.get("ai_run_id")!=null) db.update("""
+                update change_operations set ai_run_id=? where project_id=? and change_set_id=? and object_id=?
+                """,operation.get("ai_run_id"),projectId,newId,key);
         }
         return destination;
     }
@@ -209,11 +281,54 @@ public class ChangeSetController {
 
     public record Version(@NotNull UUID serviceId, @NotNull UUID apiId,
                           @NotNull @Valid TopologyRequests.CreateApiVersionRequest request) {}
+    public enum Deletion { DELETE_CONNECTION, DELETE_API_VERSION }
+
     public record Operation(@NotNull UUID connectionId,
                             @Valid TopologyRequests.RebindTargetVersionRequest rebind,
                             @Valid TopologyRequests.CreateConnectionRequest connection,
                             @Valid TopologyRequests.UpdateConnectionMappingRequest mapping,
-                            @Valid Version version) {}
+                            @Valid Version version, Deletion deletion) {
+        Operation(UUID connectionId, TopologyRequests.RebindTargetVersionRequest rebind,
+                  TopologyRequests.CreateConnectionRequest connection,
+                  TopologyRequests.UpdateConnectionMappingRequest mapping, Version version) {
+            this(connectionId,rebind,connection,mapping,version,null);
+        }
+    }
+
+    public record AiOperations(@NotNull UUID run,@jakarta.validation.constraints.Min(1) long revision,
+                               @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=50) String environment,
+                               @jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=20)
+                               List<@NotNull @Valid Operation> operations) {}
+
+    @PostMapping("/change-sets/{id}/ai-operations")
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Health stageAiOperations(@PathVariable UUID projectId,@PathVariable UUID id,
+                                    @Valid @RequestBody AiOperations input) {
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        lock(projectId,id);
+        requireDraft(projectId,id);
+        if (db.queryForList("""
+            select s.id from change_sets c
+              join specifications s on s.project_id=c.project_id and s.id=c.spec_id
+              join rfc_ai_runs r on r.project_id=c.project_id and r.specification_id=c.spec_id
+              where c.project_id=? and c.id=? and r.id=? and r.revision=s.version
+                and c.spec_version=s.version and s.version=? and r.status='PREVIEW' for update of s
+            """,UUID.class,projectId,id,input.run(),input.revision()).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The AI run, change set and current RFC revision must match");
+        }
+        String environment=environments.require(projectId,input.environment()).getCode();
+        var ordered=input.operations().stream().sorted(Comparator.comparingInt(operation->
+            operation.version()!=null ? 0 : operation.deletion()==Deletion.DELETE_API_VERSION ? 2 : 1)).toList();
+        for (var operation : ordered) {
+            propose(projectId,id,operation);
+            int written=db.update("""
+                update change_operations set ai_run_id=? where project_id=? and change_set_id=? and object_id=?
+                  and (environment is null or environment=?)
+                """,input.run(),projectId,id,operation.connectionId(),environment);
+            if (written!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"AI operations must share the selected environment");
+        }
+        return runHealth(projectId,id,environment,input.revision());
+    }
 
     private ServiceApi plan(UUID projectId, Version v) {
         return catalog.planVersion(projectId, v.serviceId(), v.apiId(), v.request());
@@ -264,7 +379,8 @@ public class ChangeSetController {
         var targetEnvironment=environments.requireWritable(projectId,environment,confirmProtected).getCode();
         var operations = db.queryForList("""
             select object_id,operation,environment,payload::text as data from change_operations
-            where project_id=? and change_set_id=? order by (operation='ADD_API_VERSION') desc, object_id
+            where project_id=? and change_set_id=?
+            order by case operation when 'ADD_API_VERSION' then 0 when 'DELETE_API_VERSION' then 2 else 1 end, object_id
             """,projectId,id);
         if (operations.isEmpty() || operations.stream().anyMatch(row->row.get("environment") != null
                 && !targetEnvironment.equals(row.get("environment"))))
@@ -290,16 +406,111 @@ public class ChangeSetController {
                     json.readValue(data,TopologyRequests.RebindTargetVersionRequest.class),confirmProtected);
                 case "UPDATE_MAPPING" -> topology.updateConnectionMapping(projectId,key,
                     json.readValue(data,TopologyRequests.UpdateConnectionMappingRequest.class).mappingRules(),confirmProtected);
+                case "DELETE_CONNECTION" -> topology.deleteConnection(projectId,key,confirmProtected);
+                case "DELETE_API_VERSION" -> {
+                    persistence.flush();
+                    catalog.deleteApi(projectId,UUID.fromString(json.readTree(data).path("serviceId").asText()),key);
+                }
                 default -> throw new IllegalStateException("Unknown draft operation");
             }
         }
         persistence.flush();
         if (!expected.equals(comparableIr(ir.build(projectId,targetEnvironment))))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Applied IR differs from the preview");
-        JsonNode result = json.valueToTree(Map.of("environment",targetEnvironment,"resolvedIds",ids,"irVerified",true));
+        UUID appliedRevision = db.queryForObject("""
+            with applied as materialized (select sddp_architecture(?) as model)
+            insert into architecture_revisions(project_id,digest,model)
+            select ?,encode(sha256(convert_to(model::text,'UTF8')),'hex'),model from applied
+            on conflict(project_id,digest) do update set digest=excluded.digest
+            returning id
+            """,UUID.class,projectId,projectId);
+        JsonNode result = json.valueToTree(Map.of("environment",targetEnvironment,"resolvedIds",ids,
+            "irVerified",true,"architectureRevision",appliedRevision));
         db.update("update change_sets set trial_result=cast(? as jsonb) where project_id=? and id=?",
             json.writeValueAsString(result),projectId,id);
         return result;
+    }
+
+    @PostMapping("/change-sets/{id}/compensate")
+    @Transactional
+    public Map<String,Object> compensate(@PathVariable UUID projectId,@PathVariable UUID id) {
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        lock(projectId,id);
+        var source = db.queryForMap("""
+            select c.spec_id,s.version,b.model::text as original,a.model::text as applied,
+                   (c.trial_result->'resolvedIds')::text as resolved,
+                   sddp_architecture(c.project_id)::text as live
+            from change_sets c join specifications s on s.project_id=c.project_id and s.id=c.spec_id
+            join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
+            left join architecture_revisions a on a.project_id=c.project_id
+                and a.id=(c.trial_result->>'architectureRevision')::uuid
+            where c.project_id=? and c.id=?
+            """,projectId,id);
+        if (source.get("applied")==null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The applied architecture revision is unavailable");
+        var original = json.readTree((String)source.get("original"));
+        var applied = json.readTree((String)source.get("applied"));
+        var live = json.readTree((String)source.get("live"));
+        var resolved = json.readTree((String)source.get("resolved"));
+        var rows = db.queryForList("""
+            select object_id,operation from change_operations where project_id=? and change_set_id=?
+            order by (operation='ADD_API_VERSION'), object_id
+            """,projectId,id);
+        var inverse = new ArrayList<Operation>();
+        for (var row : rows) {
+            UUID key = (UUID)row.get("object_id");
+            String operation = (String)row.get("operation");
+            if (Set.of("ADD_CONNECTION","ADD_API_VERSION").contains(operation)) {
+                UUID persisted = UUID.fromString(resolved.path(key.toString()).asText());
+                boolean api = "ADD_API_VERSION".equals(operation);
+                checkReference(applied,live,api ? "apis" : "connections",persisted.toString());
+                if (!api && Boolean.TRUE.equals(db.queryForObject("""
+                    select exists(select 1 from connection_requirements where project_id=? and connection_id=?)
+                    """,Boolean.class,projectId,persisted)))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"The added connection now traces an RFC requirement");
+                inverse.add(new Operation(persisted,null,null,null,null,
+                    api ? Deletion.DELETE_API_VERSION : Deletion.DELETE_CONNECTION));
+                continue;
+            }
+            if (!Set.of("REBIND_TARGET","UPDATE_MAPPING").contains(operation))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Compensation requires an inverse for "+operation);
+            checkReference(applied,live,"connections",key.toString());
+            var before = original.path("connections").path(key.toString());
+            var after = applied.path("connections").path(key.toString());
+            String environment = after.path("environment").asText();
+            for (String environmentId : applied.path("environments").propertyNames()) {
+                if (environment.equals(applied.path("environments").path(environmentId).path("code").asText()))
+                    checkReference(applied,live,"environments",environmentId);
+            }
+            for (String endpoint : List.of("source_api_id","target_api_id")) {
+                checkReference(original,live,"apis",before.path(endpoint).asText(""));
+            }
+            if ("REBIND_TARGET".equals(operation)) {
+                var rebind = new TopologyRequests.RebindTargetVersionRequest(
+                    UUID.fromString(after.path("target_api_id").asText()),
+                    UUID.fromString(before.path("target_api_id").asText()),before.get("mapping_rules"));
+                inverse.add(new Operation(key,rebind,null,null,null));
+            } else {
+                var mapping = new TopologyRequests.UpdateConnectionMappingRequest(before.get("mapping_rules"));
+                inverse.add(new Operation(key,null,null,mapping,null));
+            }
+        }
+        var destination = capture(projectId,(UUID)source.get("spec_id"),(Long)source.get("version"));
+        UUID destinationId = (UUID)destination.get("id");
+        if (Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from change_operations where project_id=? and change_set_id=?)
+            """,Boolean.class,projectId,destinationId)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Destination already has proposals");
+        for (var operation : inverse) {
+            var proposal = propose(projectId,destinationId,operation);
+            if (operation.deletion()!=null) continue;
+            var edge = (ru.sddp.platform.api.ApiModels.Edge)proposal;
+            var before = original.path("connections").path(operation.connectionId().toString());
+            if (!Objects.equals(before.get("connection_settings"),edge.connectionSettings())
+                    || !before.path("mapping_rules").equals(json.valueToTree(edge.mappingRules())))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"The inverse would not restore the original connection");
+        }
+        return destination;
     }
 
     private JsonNode comparableIr(ru.sddp.platform.api.ApiModels.IrManifest manifest) {
@@ -319,12 +530,13 @@ public class ChangeSetController {
                           @Valid @RequestBody Operation op) {
         lock(projectId,id);
         requireDraft(projectId,id);
-        if (java.util.stream.Stream.of(op.rebind(),op.mapping(),op.connection(),op.version())
+        if (java.util.stream.Stream.of(op.rebind(),op.mapping(),op.connection(),op.version(),op.deletion())
                 .filter(Objects::nonNull).count()!=1) throw new IllegalArgumentException("Expected one operation");
         var base = db.queryForMap("""
             select b.model=sddp_architecture(c.project_id) as fresh,
                    b.model->'connections'->cast(? as text)->>'environment' as env,
-                   exists(select 1 from jsonb_each(b.model) m where jsonb_exists(m.value,cast(? as text))) as occupied
+                   exists(select 1 from jsonb_each(b.model) m where jsonb_exists(m.value,cast(? as text))) as occupied,
+                   b.model::text as model
             from change_sets c join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
             where c.project_id=? and c.id=?
             """,op.connectionId(),op.connectionId(),projectId,id);
@@ -335,7 +547,27 @@ public class ChangeSetController {
         Object payload;
         Object proposed;
         UUID key = op.connectionId();
-        if (op.version()!=null || op.connection()!=null) {
+        if (op.deletion()!=null) {
+            kind = op.deletion().name();
+            var model = json.readTree((String)base.get("model"));
+            if (op.deletion()==Deletion.DELETE_CONNECTION) {
+                if (env == null) throw new ResourceNotFoundException("Connection not found in baseline");
+                var existing = model.path("connections").path(key.toString());
+                payload = Map.of();
+                proposed = json.createObjectNode().put("id",key.toString())
+                    .put("source",existing.path("source_service_id").asText())
+                    .put("target",existing.path("target_service_id").asText());
+            } else {
+                var existing = model.path("apis").path(key.toString());
+                if (existing.isMissingNode()) throw new ResourceNotFoundException("API version not found in baseline");
+                env = null;
+                String serviceId = existing.path("service_id").asText();
+                payload = Map.of("serviceId",serviceId);
+                proposed = json.createObjectNode().put("id",key.toString()).put("serviceId",serviceId)
+                    .put("name",existing.path("name").asText()).put("version",existing.path("version").asText());
+                checkDeletedApiDependencies(projectId,id,Set.of(key.toString()));
+            }
+        } else if (op.version()!=null || op.connection()!=null) {
             if (Boolean.TRUE.equals(base.get("occupied")))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Draft ID already in use");
             if (op.version()!=null) {
@@ -368,7 +600,36 @@ public class ChangeSetController {
             values (?,?,?,?,?,cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
             """,projectId,id,key,env,kind,json.writeValueAsString(payload),json.writeValueAsString(proposed));
         if (added == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Duplicate operation or API version");
+        if (op.connection()!=null || op.rebind()!=null) checkDeletedApiDependencies(projectId,id,deletedApis(projectId,id));
         return proposed;
+    }
+
+    private Set<String> deletedApis(UUID projectId, UUID id) {
+        return new HashSet<>(db.queryForList("""
+            select object_id::text from change_operations where project_id=? and change_set_id=? and operation='DELETE_API_VERSION'
+            """,String.class,projectId,id));
+    }
+
+    private void checkDeletedApiDependencies(UUID projectId, UUID id, Set<String> deleted) {
+        if (deleted.isEmpty()) return;
+        var consumers = db.queryForList("""
+            with operations as materialized (
+                select * from change_operations where project_id=? and change_set_id=?
+            )
+            select c.id,c.environment,c.source_api_id::text as source,c.target_api_id::text as target
+            from topology_connections c where c.project_id=? and not exists(
+                select 1 from operations o where o.object_id=c.id and o.operation in ('DELETE_CONNECTION','REBIND_TARGET')
+            )
+            union all
+            select object_id,environment,proposed->>'sourceApiId',proposed->>'targetApiId'
+            from operations where operation in ('ADD_CONNECTION','REBIND_TARGET')
+            """,projectId,id,projectId);
+        for (var edge : consumers) {
+            if ((edge.get("source") instanceof String source && deleted.contains(source))
+                    || (edge.get("target") instanceof String target && deleted.contains(target)))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "API version is used by connection "+edge.get("id")+" in "+edge.get("environment"));
+        }
     }
 
     @DeleteMapping("/change-sets/{id}/operations/{connectionId}")
@@ -396,12 +657,18 @@ public class ChangeSetController {
         var result = preview(projectId,id,code);
         if (Boolean.TRUE.equals(result.get("stale")))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Rebase proposals before checking IR");
+        checkDeletedApiDependencies(projectId,id,deletedApis(projectId,id));
         var edges = db.queryForList("""
             select proposed::text from change_operations where project_id=? and change_set_id=? and environment=?
+            and operation<>'DELETE_CONNECTION'
             order by object_id
             """,String.class,projectId,id,code).stream()
             .map(value -> json.readValue(value,ru.sddp.platform.api.ApiModels.Edge.class)).toList();
-        return ir.buildProjected(projectId,code,edges,drafts(projectId,id));
+        var removed = new HashSet<>(db.queryForList("""
+            select object_id from change_operations where project_id=? and change_set_id=? and environment=?
+                and operation='DELETE_CONNECTION'
+            """,UUID.class,projectId,id,code));
+        return ir.buildProjected(projectId,code,edges,drafts(projectId,id),removed);
     }
 
     public record Finding(String code,String severity,String status,String source,String recommendation,
@@ -412,8 +679,39 @@ public class ChangeSetController {
     }
 
     public record LocatedFinding(Finding finding,List<UUID> blocks,UUID graphObject) {}
+    static final String HEALTH_POLICY = "rfc-review-v1";
     public record Health(UUID changeSet,long revision,String environment,java.time.Instant checkedAt,String candidate,
-                         Map<String,Long> totals,List<LocatedFinding> findings) {}
+                         String policyVersion,Map<String,Long> totals,List<LocatedFinding> findings) {
+        boolean blocksReview() {
+            return findings.stream().anyMatch(entry->"ERROR".equals(entry.finding().severity()));
+        }
+    }
+
+    @PostMapping("/change-sets/{id}/health/runs")
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Health runHealth(@PathVariable UUID projectId,@PathVariable UUID id,@RequestParam String environment,
+                            @RequestParam long revision) {
+        var result=health(projectId,id,environment,revision);
+        saveHealth(projectId,result);
+        return result;
+    }
+
+    @GetMapping("/change-sets/{id}/health/runs")
+    public List<JsonNode> healthHistory(@PathVariable UUID projectId,@PathVariable UUID id) {
+        requireChangeSet(projectId,id);
+        return db.queryForList("""
+            select report::text from architecture_health_runs where project_id=? and change_set_id=?
+            order by checked_at desc,id limit 20
+            """,String.class,projectId,id).stream().map(json::readTree).toList();
+    }
+
+    void saveHealth(UUID projectId,Health result) {
+        db.update("""
+            insert into architecture_health_runs(project_id,change_set_id,revision,environment,candidate_hash,
+                policy_version,checked_at,report) values (?,?,?,?,?,?,?,cast(? as jsonb))
+            """,projectId,result.changeSet(),result.revision(),result.environment(),result.candidate(),
+            result.policyVersion(),java.sql.Timestamp.from(result.checkedAt()),json.writeValueAsString(result));
+    }
 
     @GetMapping("/change-sets/{id}/health")
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -451,7 +749,7 @@ public class ChangeSetController {
             if (finding.relatedId()!=null) matches.addAll(references.getOrDefault(finding.relatedId(),List.of()));
             located.add(new LocatedFinding(finding,List.copyOf(matches),finding.relatedId()));
         }
-        return new Health(id,revision,environment,java.time.Instant.now(),(String)row.get("digest"),totals,located);
+        return new Health(id,revision,environment,java.time.Instant.now(),(String)row.get("digest"),HEALTH_POLICY,totals,located);
     }
 
     public record MappingSample(@NotNull JsonNode input,@NotNull JsonNode mapping) {}
@@ -478,33 +776,34 @@ public class ChangeSetController {
     }
 
     @GetMapping("/change-sets/{id}/impact")
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> impact(@PathVariable UUID projectId,@PathVariable UUID id) {
+        requireChangeSet(projectId,id);
+        return architectureImpact.analyze(projectId,id);
+    }
+
+    private void requireChangeSet(UUID projectId,UUID id) {
         if (db.queryForList("select id from change_sets where project_id=? and id=?",UUID.class,projectId,id).isEmpty())
             throw new ResourceNotFoundException("Change set not found");
-        return db.queryForList("""
-            with recursive direct as (
-            select o.object_id proposal,c.id connection,c.environment,c.source_service_id consumer_id,c.target_service_id target_id
-            from change_operations o join topology_connections c on c.project_id=o.project_id and
-              ((o.operation='ADD_API_VERSION' and c.target_api_id=cast(o.payload->>'apiId' as uuid))
-                or (o.operation in ('REBIND_TARGET','UPDATE_MAPPING') and c.id=o.object_id))
-            where o.project_id=? and o.change_set_id=?
-            ), upstream as (
-                select proposal,connection,environment,consumer_id,target_id from direct
-                union
-                select u.proposal,c.id,c.environment,c.source_service_id,u.target_id
-                from upstream u join topology_connections c on c.project_id=? and c.environment=u.environment
-                    and c.target_service_id=u.consumer_id and c.source_service_id<>u.target_id
-            )
-            select u.proposal,u.connection,u.environment,s.name consumer,
-                   case when exists(select 1 from direct d where d.proposal=u.proposal and d.connection=u.connection)
-                     then 'DIRECT' else 'INDIRECT' end dependency,
-                   case when jsonb_typeof(c.mapping_rules->'transformations')='array'
-                     then jsonb_array_length(c.mapping_rules->'transformations') else 0 end mapping_rules
-            from upstream u join topology_connections c on c.id=u.connection
-            join services s on s.id=u.consumer_id
-            group by u.proposal,u.connection,u.environment,s.name,c.mapping_rules
-            order by u.environment,s.name,u.connection
-            """,projectId,id,projectId);
+    }
+
+    public record Owner(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=160) String name,
+                        @jakarta.validation.constraints.Size(max=2048) String url) {}
+
+    @PutMapping("/services/{serviceId}/owner")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void assignOwner(@PathVariable UUID projectId,@PathVariable UUID serviceId,@Valid @RequestBody Owner owner) {
+        if (owner.url()!=null) {
+            var url=java.net.URI.create(owner.url());
+            if (!"https".equalsIgnoreCase(url.getScheme()) || url.getHost()==null || url.getUserInfo()!=null)
+                throw new IllegalArgumentException("Owner URL must be an HTTPS address");
+        }
+        if (db.update("""
+            insert into service_owners(project_id,service_id,name,url)
+            select project_id,id,?,? from services where project_id=? and id=?
+            on conflict(project_id,service_id) do update set name=excluded.name,url=excluded.url
+            """,owner.name().strip(),owner.url(),projectId,serviceId)==0)
+            throw new ResourceNotFoundException("Service not found");
     }
 
     @GetMapping("/change-sets/{id}/checks")
@@ -595,6 +894,8 @@ public class ChangeSetController {
         var live = json.readTree((String)row.get("live"));
         var changes = new ArrayList<Difference>();
         boolean stale = !original.equals(live);
+        var environmentsByApi = stale ? contractEnvironments(original, live)
+            : Map.<String,SortedSet<String>>of();
         for (String collection : original.propertyNames()) {
             var a = original.get(collection);
             var b = live.get(collection);
@@ -607,11 +908,14 @@ public class ChangeSetController {
                 if ("connections".equals(collection) && environment != null
                     && !environment.equals(old.path("environment").asText())
                     && !environment.equals(now.path("environment").asText())) continue;
-                changes.add(new Difference(collection,key,a.get(key),b.get(key)));
+                var affected = environmentsByApi.get(key);
+                changes.add(new Difference(collection,key,a.get(key),b.get(key),
+                    "apis".equals(collection) && affected != null ? List.copyOf(affected) : List.of()));
             }
         }
         var proposals = db.queryForList("""
-            select (proposed || jsonb_build_object('operation',operation,'environment',environment))::text
+            select (proposed || jsonb_build_object('operation',operation,'environment',environment)
+                || case when ai_run_id is null then '{}'::jsonb else jsonb_build_object('aiRun',ai_run_id) end)::text
             from change_operations where project_id=? and change_set_id=?
             and (environment is null or environment=coalesce(?,environment)) order by object_id
             """,String.class,projectId,id,environment);

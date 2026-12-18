@@ -58,9 +58,11 @@ public class RfcDeliveryController {
     private final TransactionTemplate tx;
     private final ProjectAccessPolicy permissions;
     private final DeliveryOpenApiMerge openApi;
+    private final ru.sddp.platform.service.JavaArtifactService artifactBuilder;
 
     public RfcDeliveryController(JdbcTemplate db,ObjectMapper json,RfcReviewController reviews,
-        RfcDeliveryAdapters adapters,TransactionTemplate tx,ProjectAccessPolicy permissions,DeliveryOpenApiMerge openApi) {
+        RfcDeliveryAdapters adapters,TransactionTemplate tx,ProjectAccessPolicy permissions,DeliveryOpenApiMerge openApi,
+        ru.sddp.platform.service.JavaArtifactService artifactBuilder) {
         this.db=db;
         this.json=json;
         this.reviews=reviews;
@@ -68,6 +70,7 @@ public class RfcDeliveryController {
         this.tx=tx;
         this.permissions=permissions;
         this.openApi=openApi;
+        this.artifactBuilder=artifactBuilder;
     }
 
     @GetMapping
@@ -78,13 +81,15 @@ public class RfcDeliveryController {
             where project_id=? and review_id=? order by (confirmed_at is not null) desc,created_at desc limit 1
             """,projectId,review);
         var result=new LinkedHashMap<String,Object>();
-        result.put("available",adapters.available(projectId) && permissions.hasPermission(auth,projectId.toString(),"publish"));
+        boolean canPublish=permissions.hasPermission(auth,projectId.toString(),"publish");
+        result.put("available",adapters.available(projectId) && canPublish);
+        result.put("canSkip",canPublish);
         if (!rows.isEmpty()) {
             var row=rows.getFirst();
             row.put("payload",json.readTree((String)row.get("payload")));
             result.put("plan",row);
             result.put("actions",db.queryForList("""
-                select action_no,kind,payload::text as payload,status,attempts,external_url,diagnostic,source_sha
+                select action_no,kind,payload::text as payload,status,attempts,external_url,diagnostic,source_sha,skipped_by,skipped_at
                 from rfc_delivery_actions where plan_id=? order by action_no
                 """,row.get("id")).stream().map(action->{
                     action.put("payload",json.readTree((String)action.get("payload")));
@@ -114,12 +119,12 @@ public class RfcDeliveryController {
         var payload=json.readTree((String)stored.get("payload"));
         if (stored.get("confirmed_at")==null || !report.candidate().equals(payload.path("candidate").asText()))
             throw conflict("Release candidate differs from the confirmed delivery");
-        var gitlab=URI.create(payload.path("destination").path("gitlab").asText());
+        var gitlab=repositoryWebOrigin(payload);
         if (!gitlabLink(gitlab,report.releaseUrl()) || !gitlabLink(gitlab,report.deploymentUrl()))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Release and deployment links must use the delivery GitLab");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Release and deployment links must use the delivery repository");
         var runs=db.queryForList("""
             select c.result::text from rfc_delivery_ci c join rfc_delivery_actions a on a.plan_id=c.plan_id
-              and a.kind='GITLAB' and a.status='SUCCEEDED' and a.source_sha=c.source_sha
+              and a.kind in ('GITLAB','GITHUB') and a.status='SUCCEEDED' and a.source_sha=c.source_sha
             where c.plan_id=? and c.run_id=? and c.source_sha=?
             """,String.class,plan,report.runId(),report.sha());
         if (runs.isEmpty()) throw conflict("Release requires CI evidence for the published source SHA");
@@ -161,20 +166,20 @@ public class RfcDeliveryController {
         if (stored.get("confirmed_at")==null || !report.candidate().equals(payload.path("candidate").asText()))
             throw conflict("CI candidate differs from the confirmed delivery");
         var shas=db.queryForList("""
-            select source_sha from rfc_delivery_actions where plan_id=? and kind='GITLAB' and status='SUCCEEDED'
+            select source_sha from rfc_delivery_actions where plan_id=? and kind in ('GITLAB','GITHUB') and status='SUCCEEDED'
             """,String.class,plan);
         if (shas.isEmpty() || !report.sha().equals(shas.getFirst()))
-            throw conflict("CI SHA differs from the published GitLab source commit");
+            throw conflict("CI SHA differs from the published repository source commit");
         String approved=null;
         for (var file : payload.path("files"))
             if ("openapi.yaml".equals(file.path("path").asText())) approved=file.path("content").asText();
         var result=json.createObjectNode().put("tests",report.testsPassed() ? "PASSED" : "FAILED");
         if (report.checks()!=null && !report.checks().isEmpty()) {
             var linkedRequirements=(Map<?,?>)matrix(projectId,review).get("requirements");
-            var gitlab=URI.create(payload.path("destination").path("gitlab").asText());
+            var gitlab=repositoryWebOrigin(payload);
             for (var check : report.checks()) {
                 if (!linkedRequirements.containsKey(check.requirement()) || !gitlabLink(gitlab,check.url()))
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CI test link must use the delivery GitLab and a known requirement");
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CI test link must use the delivery repository and a known requirement");
             }
             result.set("checks",json.valueToTree(report.checks()));
         }
@@ -210,6 +215,13 @@ public class RfcDeliveryController {
         } catch (IllegalArgumentException ex) {
             return false;
         }
+    }
+
+    private static URI repositoryWebOrigin(JsonNode payload) {
+        var destination=payload.path("destination");
+        String base=destination.path("gitlab").asText();
+        return URI.create("GITHUB".equals(destination.path("gitProvider").asText()) && "https://api.github.com".equals(base)
+            ? "https://github.com" : base);
     }
 
     @GetMapping("/trace")
@@ -324,6 +336,15 @@ public class RfcDeliveryController {
         if (distinct!=input.tasks().size()) throw new IllegalArgumentException("Task titles must be distinct");
         var payload=json.createObjectNode().put("candidate",files.candidate()).put("revision",files.revision())
             .put("publishGitLab",publishGitLab);
+        var reviewed=reviews.review(projectId,review);
+        var applied=json.valueToTree(reviewed.get("application_result"));
+        if (applied.path("architectureRevision").isTextual()) {
+            var build=payload.putObject("build");
+            build.put("architectureRevision",applied.path("architectureRevision").asText())
+                .put("environment",(String)reviewed.get("environment"))
+                .put("projectName",db.queryForObject("select name from projects where id=?",String.class,projectId))
+                .put("generator",artifactBuilder.generatorFingerprint());
+        }
         payload.set("destination",json.valueToTree(destination));
         var artifacts=payload.putArray("files");
         if (publishGitLab) {
@@ -355,6 +376,34 @@ public class RfcDeliveryController {
         return state(projectId,review,auth);
     }
 
+    @GetMapping("/plans/{plan}/build")
+    @org.springframework.transaction.annotation.Transactional
+    public ResponseEntity<byte[]> pinnedBuild(@PathVariable UUID projectId,@PathVariable UUID review,
+                                               @PathVariable UUID plan,Authentication auth) {
+        if (auth==null || auth.getAuthorities().stream().noneMatch(a->"ROLE_SDDP_ADMIN".equals(a.getAuthority())))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Code generation administrator required");
+        var stored=plan(projectId,review,plan,false);
+        if (stored.get("confirmed_at")==null) throw conflict("Confirm delivery before building");
+        var payload=json.readTree((String)stored.get("payload"));
+        var pin=payload.path("build");
+        if (!pin.isObject() || !artifactBuilder.generatorFingerprint().equals(pin.path("generator").asText()))
+            throw conflict("The pinned generator is unavailable. Prepare a new delivery plan.");
+        var preview=reviews.deliveryPreview(projectId,review);
+        if (!preview.candidate().equals(payload.path("candidate").asText())
+                || preview.revision()!=payload.path("revision").asLong())
+            throw conflict("The delivery candidate has changed");
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from architecture_revisions r join projects p on p.id=r.project_id
+                where r.project_id=? and r.id=? and p.name=? and r.model=sddp_architecture(r.project_id))
+            """,Boolean.class,projectId,UUID.fromString(pin.path("architectureRevision").asText()),pin.path("projectName").asText())))
+            throw conflict("The architecture changed since application. Build from a new approved revision.");
+        byte[] zip=artifactBuilder.build(new ru.sddp.platform.api.CodegenModels.ArtifactRequest(projectId,
+            pin.path("environment").asText(),"sddp.delivery","RfcClient","1.0."+preview.revision()));
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip"))
+            .header("Content-Disposition","attachment; filename=\"RFC-"+review+"-java.zip\"").body(zip);
+    }
+
     @PostMapping("/plans/{plan}/confirm")
     public Map<String,Object> confirm(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
             @Valid @RequestBody Confirmation input,Authentication auth) {
@@ -373,7 +422,8 @@ public class RfcDeliveryController {
                 throw conflict("Delivery candidate or destination changed");
             db.update("update rfc_delivery_plans set confirmed_at=clock_timestamp(),confirmed_by=? where id=?",actor,plan);
             if (payload.path("publishGitLab").asBoolean(true))
-                enqueue(plan,review,0,"GITLAB",json.createObjectNode().put("title","RFC "+review));
+                enqueue(plan,review,0,payload.path("destination").path("gitProvider").asText("GITLAB"),
+                    json.createObjectNode().put("title","RFC "+review));
             int number=1;
             for (var item : payload.path("tasks")) {
                 var task=json.createObjectNode().put("summary",item.path("summary").asText());
@@ -381,7 +431,7 @@ public class RfcDeliveryController {
                 task.put("requirement",requirement);
                 task.put("description","RFC revision "+preview.revision()+" · review "+review
                     +(requirement.isBlank() ? "" : "\nRequirement: "+requirement));
-                enqueue(plan,review,number++,"YOUTRACK",task);
+                enqueue(plan,review,number++,payload.path("destination").path("issueProvider").asText("YOUTRACK"),task);
             }
         });
         return state(projectId,review,auth);
@@ -397,9 +447,14 @@ public class RfcDeliveryController {
         Claim claim=tx.execute(status->claim(plan,number));
         if (claim!=null) {
             try {
-                var result="GITLAB".equals(claim.kind()) ? adapters.gitlab(payload,claim.marker(),claim.reconcileOnly(),
-                    claim.resumeAfterCommit(),()->recordMergeRequestAttempt(plan,number,claim))
-                    : adapters.youtrack(claim.payload(),claim.marker(),claim.reconcileOnly());
+                Runnable beforeRequest=()->recordMergeRequestAttempt(plan,number,claim);
+                var result=switch (claim.kind()) {
+                    case "GITLAB" -> adapters.gitlab(payload,claim.marker(),claim.reconcileOnly(),claim.resumeAfterCommit(),beforeRequest);
+                    case "GITHUB" -> adapters.github(payload,claim.marker(),claim.reconcileOnly(),claim.resumeAfterCommit(),beforeRequest);
+                    case "YOUTRACK" -> adapters.youtrack(claim.payload(),claim.marker(),claim.reconcileOnly());
+                    case "JIRA" -> adapters.jira(claim.payload(),claim.marker(),claim.reconcileOnly());
+                    default -> throw new IllegalStateException("Unknown delivery action");
+                };
                 finish(plan,number,claim,result.found() ? "SUCCEEDED" : "UNKNOWN",result.url(),result.sourceSha(),
                     result.found() ? null : "No exact external marker found. Verify in the destination before retrying.");
             } catch (RfcDeliveryAdapters.RemoteFailure ex) {
@@ -408,6 +463,22 @@ public class RfcDeliveryController {
                 finish(plan,number,claim,"UNKNOWN",null,null,"Delivery result could not be established. Reconcile before continuing.");
             }
         }
+        return state(projectId,review,auth);
+    }
+
+    public record Skip(@NotBlank @Size(max=2000) String reason) {}
+
+    @PostMapping("/plans/{plan}/actions/{number}/skip")
+    public Map<String,Object> skip(@PathVariable UUID projectId,@PathVariable UUID review,@PathVariable UUID plan,
+                                   @PathVariable int number,@Valid @RequestBody Skip input,Authentication auth) {
+        String identity=publisher(projectId,auth);
+        var stored=plan(projectId,review,plan,false);
+        if (stored.get("confirmed_at")==null) throw conflict("Confirm delivery before skipping an action");
+        int changed=db.update("""
+            update rfc_delivery_actions set status='SKIPPED',diagnostic=?,skipped_by=?,skipped_at=clock_timestamp()
+            where plan_id=? and action_no=? and status='PENDING' and attempts=0
+            """,input.reason().strip(),identity,plan,number);
+        if (changed!=1) throw conflict("Only a pending, unattempted action can be skipped");
         return state(projectId,review,auth);
     }
 
@@ -420,7 +491,7 @@ public class RfcDeliveryController {
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery action not found");
         var row=rows.getFirst();
         String state=(String)row.get("status");
-        if ("SUCCEEDED".equals(state)) return null;
+        if (List.of("SUCCEEDED","SKIPPED").contains(state)) return null;
         if ("RUNNING".equals(state) && !Boolean.TRUE.equals(row.get("expired"))) throw conflict("Delivery action is in progress");
         int attempt=(Integer)row.get("attempts")+1;
         db.update("""
@@ -466,7 +537,9 @@ public class RfcDeliveryController {
     private boolean matchesDestination(JsonNode payload) {
         var saved=payload.path("destination");
         var current=adapters.target();
-        return current.gitlab().equals(saved.path("gitlab").asText())
+        return current.gitProvider().equals(saved.path("gitProvider").asText("GITLAB"))
+            && current.issueProvider().equals(saved.path("issueProvider").asText("YOUTRACK"))
+            && current.gitlab().equals(saved.path("gitlab").asText())
             && current.repository().equals(saved.path("repository").asText())
             && current.branch().equals(saved.path("branch").asText())
             && current.youtrack().equals(saved.path("youtrack").asText())
@@ -474,10 +547,15 @@ public class RfcDeliveryController {
     }
 
     private String requirePublish(UUID projectId,Authentication auth) {
-        if (!permissions.hasPermission(auth,projectId.toString(),"publish"))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Publication permission required");
+        String identity=publisher(projectId,auth);
         if (!adapters.available(projectId))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Delivery is not configured for this project");
+        return identity;
+    }
+
+    private String publisher(UUID projectId,Authentication auth) {
+        if (!permissions.hasPermission(auth,projectId.toString(),"publish"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Publication permission required");
         if (auth instanceof JwtAuthenticationToken jwt && jwt.getToken().getIssuer()!=null && jwt.getToken().getSubject()!=null)
             return jwt.getToken().getIssuer()+"#"+jwt.getToken().getSubject();
         if (auth!=null && auth.getPrincipal() instanceof OidcUser user && user.getIssuer()!=null)

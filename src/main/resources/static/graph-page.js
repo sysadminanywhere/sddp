@@ -222,6 +222,14 @@
       byId('selectedConnection').append(link);
       api(projectBase()+'/connections/'+edge.id+'/requirements').then(requirements=>{
         if (!link.isConnected) return;
+        if (!requirements.length) {
+          const diagnostic = document.createElement('p');
+          diagnostic.textContent = document.documentElement.lang === 'ru'
+            ? 'К этой связи пока не привязано ни одного требования RFC.'
+            : 'No RFC requirement is linked to this connection yet.';
+          link.after(diagnostic);
+          return;
+        }
         const list = document.createElement('ul');
         for (const requirement of requirements) {
           const item = document.createElement('li');
@@ -405,6 +413,8 @@
       byId('breadcrumbProject').textContent = project?.name || t('service.breadcrumbProject');
       document.title = `${t('graph.heading')} · ${project?.name || t('service.breadcrumbProject')} · SDDP`;
       dispatchGraph();
+      const requestedConnection=new URLSearchParams(location.search).get('connection');
+      if (edges.some(edge=>edge.id===requestedConnection)) selectEdge(requestedConnection);
       status(t('graph.loaded', { count: edges.length, environment: state.environment }));
     } catch (error) {
       status(error.message, 'error');

@@ -70,7 +70,7 @@ mvn spring-boot:run
 
 The default profile is `docker`. Use the `k8s` profile for the Kubernetes executor.
 
-Authentication is disabled by default. For remote browser access, put the application behind an authenticated HTTPS gateway and restrict direct access. API clients can use bearer tokens when `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI` are configured. See the access rules and limitations in the [Technical Reference](TECHNICAL.md#security-model).
+Authentication is disabled by default. For remote browser access, serve the application through an HTTPS gateway and configure browser OIDC or gateway authentication. API clients can use bearer tokens when `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI` are configured. See the callback and access rules in the [Technical Reference](TECHNICAL.md#security-model).
 
 ---
 

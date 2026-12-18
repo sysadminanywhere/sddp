@@ -69,8 +69,8 @@ try {
   assert.equal(drift.stale,true);
   assert.equal(drift.changes[0].current.name,'Billing');
   assert.notEqual((await capture()).base_id,first.base_id);
-  const post = async (path,body) => {
-    const r = await fetch(project+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const post = async (path,body,headers={}) => {
+    const r = await fetch(project+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
     assert.ok(r.ok,path+' '+await r.clone().text());
     return r.json();
   };
@@ -155,6 +155,13 @@ try {
   assert.ok(healthResponse.ok,await healthResponse.clone().text());
   const health = await healthResponse.json();
   assert.match(health.candidate,/^[a-f0-9]{64}$/);
+  const checkRoute=resource+'/health/runs?environment=DEV&revision='+rfcRevision;
+  const recorded=await post(checkRoute,{});
+  assert.equal(recorded.candidate,health.candidate);
+  assert.equal(recorded.policyVersion,'rfc-review-v1');
+  const history=await (await fetch(project+resource+'/health/runs')).json();
+  assert.deepEqual(history[0],recorded);
+  assert.equal((await fetch(other.slice(0,-'/specifications'.length)+resource+'/health/runs')).status,404);
   assert.ok(health.findings.some(item=>item.finding.code==='TYPE_DOMAIN' &&
     item.graphObject===target.id && item.blocks.includes(linkedBlock)));
   const ai = await (await fetch(base+'/ai-skills')).json();
@@ -163,10 +170,21 @@ try {
     assert.equal((await fetch(url+'/ai-proposals',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({block:linkedBlock,revision:rfcRevision,skill:'draft-openapi',version:1,allowRemote:false})})).status,409);
   }
+  const owner=await fetch(project+'/services/'+gateway.id+'/owner',{method:'PUT',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Gateway team',url:'https://example.test/gateway'})});
+  assert.equal(owner.status,204);
+  const trace=await fetch(url+'/connection-requirements',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({connectionId:edge.id,requirementKey:'REQ-IMPACT'})});
+  assert.equal(trace.status,204);
   const impact = await (await fetch(project+resource+'/impact')).json();
   assert.ok(impact.some(item=>item.connection===edge.id && item.consumer==='Orders' && item.environment==='DEV'));
   assert.ok(impact.some(item=>item.connection===upstreamEdge.id && item.consumer==='Gateway' && item.dependency==='INDIRECT'));
   assert.equal(impact.filter(item=>item.connection===upstreamEdge.id).length,1);
+  const upstream=impact.find(item=>item.connection===upstreamEdge.id);
+  assert.equal(upstream.assessment,'POTENTIAL_UPSTREAM');
+  assert.deepEqual(upstream.path.map(step=>step.connection),[upstreamEdge.id,edge.id]);
+  assert.equal(upstream.owners[0].name,'Gateway team');
+  assert.equal(upstream.rfcs[0].requirement_key,'REQ-IMPACT');
   const mappings = await (await fetch(project+'/connections/'+edge.id+'/mapping-suggestions')).json();
   assert.deepEqual(mappings.transformations,[{type:'DIRECT_COPY',from:'$.amount',to:'$.amount'}]);
   const sample = await post('/connections/'+edge.id+'/mapping-preview',{input:{rubles:12.345},
@@ -193,6 +211,13 @@ try {
     body:JSON.stringify({name:'Billing renamed',serviceType:'CORE'})});
   assert.ok(update.ok);
   assert.equal((await fetch(project+'/change-sets/'+rebased.id+'/rebase',{method:'POST'})).status,409);
+  const omit = new URLSearchParams();
+  for (const proposal of rebasedPreview.proposals) omit.append('discard',proposal.id);
+  const resolved = await post('/change-sets/'+rebased.id+'/rebase?'+omit,{});
+  const resolvedPreview = await (await fetch(project+'/change-sets/'+resolved.id+'/preview')).json();
+  assert.equal(resolvedPreview.stale,false);
+  assert.deepEqual(resolvedPreview.proposals,[]);
+  assert.equal((await (await fetch(project+'/change-sets/'+rebased.id+'/preview')).json()).proposals.length,3);
   const stale = await fetch(project+'/change-sets/'+first.id+'/operations',{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(operation)});
   assert.equal(stale.status,409);
@@ -256,7 +281,27 @@ try {
   assert.equal(paymentMethod.http_operation.parameters[0].name,'Idempotency-Key');
   const snapshotWithHeader=await post('/snapshot',{});
   assert.equal(snapshotWithHeader.apis.find(api=>api.id===imported.created[0]).httpOperation.parameters[0].in,'header');
-  console.log('RFC-204: revisions, isolation, mapping, impact, concurrent saves and HTTP metadata passed');
+  await post('/connections',{environment:'PROD',sourceServiceId:source.id,targetServiceId:target.id,
+    targetApiId:v1.id,transportType:'REST',connectionSettings:{host:'billing',port:8080,target_endpoint:'/payments'}},
+    {'X-SDDP-Confirm-Protected':'true'});
+  const contractBase = await capture();
+  const contract = await fetch(project+'/services/'+target.id+'/apis/'+v1.id,{
+    method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'pay',version:'1',pattern:'REQUEST_RESPONSE',description:'Updated contract',
+      requestSchema:{type:'object',properties:{amount:{type:'integer'}}}})
+  });
+  assert.ok(contract.ok,await contract.text());
+  const contractDiff = await (await fetch(project+'/change-sets/'+contractBase.id+'/preview?environment=DEV')).json();
+  const contractChange = contractDiff.changes.find(change=>change.collection==='apis' && change.id===v1.id);
+  assert.deepEqual(contractChange?.affectedEnvironments,['DEV','PROD']);
+  const deletionBase = await capture();
+  const deletionRoute = '/change-sets/'+deletionBase.id;
+  await post(deletionRoute+'/operations',{connectionId:edge.id,deletion:'DELETE_CONNECTION'});
+  const blockedDeletion = await fetch(project+deletionRoute+'/operations',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({connectionId:v1.id,deletion:'DELETE_API_VERSION'})});
+  assert.equal(blockedDeletion.status,409);
+  assert.match((await blockedDeletion.json()).detail,/in PROD/);
+  console.log('RFC-204: revisions, isolation, mapping, impact, concurrent saves, HTTP metadata and contract environments passed');
 } finally {
   for (const project of created) assert.ok((await fetch(project,{method:'DELETE'})).ok);
 }

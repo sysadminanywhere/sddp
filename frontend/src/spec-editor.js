@@ -102,15 +102,10 @@ export function collaborate(blocks,discussions,url,callbacks) {
     replace(id,value) {
       if (!ready || socket.readyState!==WebSocket.OPEN) return;
       const text = document.getText(id);
-      const previous = text.toString();
-      let start = 0, end = 0;
-      while (start<previous.length && start<value.length && previous[start]===value[start]) start++;
-      while (end<previous.length-start && end<value.length-start &&
-             previous[previous.length-1-end]===value[value.length-1-end]) end++;
+      const {start,end,insertion} = markdownChange(text.toString(),value);
       document.transact(()=>{
-        const remove=previous.length-start-end;
+        const remove=end-start;
         if (remove) text.delete(start,remove);
-        const insertion=value.slice(start,value.length-end);
         if (insertion) text.insert(start,insertion);
       });
     },
@@ -119,7 +114,7 @@ export function collaborate(blocks,discussions,url,callbacks) {
       if (connected()) socket.send('presence:'+JSON.stringify(cursor));
     },
     cursorRange: resolve,
-    addDiscussion(block,start,end,text,state,pointer=null,parent=null) {
+    addDiscussion(block,start,end,text,state,pointer=null,parent=null,aiRun=null) {
       if (!connected() || notes.size>=500 || text.length>8000 || end-start>8000) return false;
       if (parent) {
         const root=notes.get(parent);
@@ -139,7 +134,7 @@ export function collaborate(blocks,discussions,url,callbacks) {
       if (!range) return false;
       const id=crypto.randomUUID();
       notes.set(id,{id,block,range,quote:document.getText(block).toString().slice(start,end),text,state,
-        ...(pointer ? {pointer} : {}),...(parent ? {parent} : {})});
+        ...(pointer ? {pointer} : {}),...(parent ? {parent} : {}),...(aiRun ? {aiRun} : {})});
       return true;
     },
     discussions() {
@@ -181,6 +176,24 @@ export function collaborate(blocks,discussions,url,callbacks) {
   };
 }
 
+export function markdownChange(previous,value) {
+  let start=0, suffix=0;
+  while (start<previous.length && start<value.length && previous[start]===value[start]) start++;
+  while (suffix<previous.length-start && suffix<value.length-start &&
+         previous[previous.length-1-suffix]===value[value.length-1-suffix]) suffix++;
+  return {start,end:previous.length-suffix,insertion:value.slice(start,value.length-suffix)};
+}
+
+export function mergeMarkdown(base,local,remote) {
+  if (local===base || local===remote) return remote;
+  if (remote===base) return local;
+  const changes = [markdownChange(base,local),markdownChange(base,remote)].sort((a,b)=>a.start-b.start);
+  const [first,second] = changes;
+  if (first.end>second.start || first.start===second.start) return null;
+  return base.slice(0,first.start)+first.insertion+base.slice(first.end,second.start)+
+    second.insertion+base.slice(second.end);
+}
+
 // Keep raw Markdown authoritative. Unsupported markup must never be mounted as HTML.
 export function mount(element, source, label, readOnly, change) {
   if (/<[!/?a-z]/i.test(source) || source.length > 50000) return null;
@@ -198,6 +211,14 @@ export function mount(element, source, label, readOnly, change) {
       handlePaste(view,event) {
         event.preventDefault();
         if (!readOnly) view.dispatch(view.state.tr.insertText(event.clipboardData.getData('text/plain')));
+        return true;
+      },
+      handleDrop(view,event,_slice,moved) {
+        if (moved) return false;
+        event.preventDefault();
+        const text=event.dataTransfer?.getData('text/plain');
+        const target=view.posAtCoords({left:event.clientX,top:event.clientY});
+        if (!readOnly && text && target) view.dispatch(view.state.tr.insertText(text,target.pos));
         return true;
       },
       handleDOMEvents:{click(_view,event) {

@@ -19,11 +19,14 @@ public class ProjectAccessPolicy {
         String resource = parts.length > 5 ? parts[5] : "";
         boolean read = List.of("GET","HEAD","OPTIONS").contains(method)
             || ("POST".equals(method) && parts.length == 6 && List.of("ir","snapshot","mcp").contains(resource))
-            || ("POST".equals(method) && "rfc-reviews".equals(resource) && parts.length==8 && "decisions".equals(parts[7]));
+            || ("POST".equals(method) && "rfc-reviews".equals(resource) && parts.length==8
+                && List.of("decisions","exceptions").contains(parts[7]));
         String permission = "read";
         if (!read) {
             permission = "specifications".equals(resource) && (parts.length < 8 || !"change-sets".equals(parts[7]))
                 ? "edit" : "design";
+            if ("specifications".equals(resource) && parts.length==10 && "ai-skills".equals(parts[6])
+                    && "override".equals(parts[9])) permission="design";
             if ("rfc-reviews".equals(resource) && parts.length>=8 && "delivery".equals(parts[7]))
                 permission=parts.length==11 && List.of("ci","releases").contains(parts[10]) ? "verify-ci" : "publish";
         }

@@ -4,12 +4,15 @@ const {chromium} = require('playwright');
 (async () => {
   const browser = await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
   const secondBrowser = await chromium.launch({channel:process.env.SDDP_SECOND_BROWSER_CHANNEL ?? process.env.SDDP_BROWSER_CHANNEL});
-  const baseURL = 'http://127.0.0.1:18746';
+  const origin = new URL(process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18746');
+  assert.ok(['localhost','127.0.0.1'].includes(origin.hostname));
+  const baseURL = origin.origin;
   const pages = [];
-  const login = async (target=browser) => {
+  const login = async (target=browser, subject) => {
     const page = await target.newPage({baseURL});
     pages.push(page);
-    await page.goto('/');
+    if (subject) await page.context().addCookies([{url:baseURL,name:'fixture_subject',value:subject}]);
+    await page.goto('/',{waitUntil:'domcontentloaded'});
     await page.getByRole('link',{name:'Sign in'}).click();
     await page.getByRole('button',{name:'Sign out'}).waitFor();
     return page;
@@ -20,9 +23,10 @@ const {chromium} = require('playwright');
     return {status:response.status,body:await response.text()};
   },{path,body,method});
   let projectPath;
+  const testSubject = 'fixture-collab-'+crypto.randomUUID();
   try {
-    const one = await login();
-    const two = await login(secondBrowser);
+    const one = await login(browser,testSubject);
+    const two = await login(secondBrowser,testSubject);
     const projects = '/api/v1/projects';
     const project = await mutate(one,projects,{name:'OIDC browser '+crypto.randomUUID()});
     assert.equal(project.status,201,project.body);
@@ -32,6 +36,20 @@ const {chromium} = require('playwright');
     assert.ok([200,201].includes(created.status),created.body);
     const spec = JSON.parse(created.body);
     const view = '/specifications.html?projectId='+projectId+'&specification='+spec.id;
+    const reader = await login(browser,'fixture-read-'+projectId);
+    const documentPath = projectPath+'/specifications/'+spec.id;
+    assert.equal((await reader.request.get(documentPath)).status(),200);
+    const rejectedSubscription = await reader.evaluate(path=>new Promise((resolve,reject)=>{
+      const url = new URL(path,location.href);
+      url.protocol = location.protocol==='https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(url);
+      const timer = setTimeout(()=>{socket.close();reject(new Error('Read-only WebSocket remained open'));},5000);
+      socket.onmessage=()=>{clearTimeout(timer);socket.close();reject(new Error('Read-only WebSocket received draft data'));};
+      socket.onclose=event=>{clearTimeout(timer);resolve(event.code);};
+    }),documentPath+'/collaboration/'+spec.version);
+    assert.equal(rejectedSubscription,1008);
+    await reader.close();
+    pages.pop();
     await Promise.all(pages.map(page=>page.goto(view)));
     const field = page=>page.locator('#fields textarea').first();
     await field(one).fill('Saved from the first browser');
@@ -69,7 +87,7 @@ const {chromium} = require('playwright');
         field(two).fill(preEdit+' SECOND')
       ]);
       for (const page of pages) await page.waitForFunction(()=>document.querySelector('#fields textarea')?.value==='FIRST Competing edit SECOND');
-      await one.getByRole('list',{name:'Participants'}).getByText(/fixture-user/).waitFor();
+      await one.getByRole('list',{name:'Participants'}).getByText(testSubject,{exact:false}).waitFor();
       await field(one).focus();
       await field(one).evaluate(area=>{
         area.setSelectionRange(0,5);
@@ -124,7 +142,7 @@ const {chromium} = require('playwright');
       await two.reload();
       await Promise.all(pages.map(join));
     }
-    const revoked = await mutate(one,'/api/v1/browser-sessions/revoke',{subject:'fixture-user'});
+    const revoked = await mutate(one,'/api/v1/browser-sessions/revoke',{subject:testSubject});
     assert.equal(revoked.status,204,revoked.body);
     for (const page of pages) {
       await page.getByText('Access ended.',{exact:false}).waitFor();
@@ -136,8 +154,6 @@ const {chromium} = require('playwright');
     console.log('OIDC authorization code, cross-browser revisions and session revocation passed');
   } finally {
     if (projectPath) {
-      // The fixture uses second-resolution ID token issue times.
-      await new Promise(resolve=>setTimeout(resolve,1100));
       const cleanup = await login();
       const deleted = await mutate(cleanup,projectPath,undefined,'DELETE');
       assert.equal(deleted.status,204,deleted.body);

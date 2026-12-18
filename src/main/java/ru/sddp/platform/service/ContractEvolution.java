@@ -84,8 +84,11 @@ public final class ContractEvolution {
         required.stream().map(JsonNode::asText).sorted().forEach(name->
             issues.add(new Issue(response ? "RESPONSE_NO_LONGER_REQUIRED" : "REQUEST_NEW_REQUIRED",
                 path+"/properties/"+escape(name))));
-        for (String key : List.of("$ref","oneOf","anyOf","allOf","not","pattern","format","additionalProperties",
-                "minimum","maximum","minLength","maxLength","minItems","maxItems","multipleOf","const")) {
+        for (String key : List.of("$ref","$defs","definitions","oneOf","anyOf","allOf","not","if","then","else",
+                "pattern","format","additionalProperties","patternProperties","unevaluatedProperties",
+                "propertyNames","minProperties","maxProperties","dependentSchemas","dependentRequired",
+                "minimum","maximum","exclusiveMinimum","exclusiveMaximum","minLength","maxLength","multipleOf","const",
+                "minItems","maxItems","prefixItems","contains","minContains","maxContains","uniqueItems")) {
             if (!old.path(key).equals(next.path(key))) issues.add(new Issue("SCHEMA_REVIEW",path+"/"+key));
         }
         var oldFields=old.path("properties");

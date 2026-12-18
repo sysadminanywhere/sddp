@@ -2,6 +2,7 @@ package ru.sddp.platform.config;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -46,6 +47,26 @@ class ProjectAccessPolicyTest {
         assertFalse(policy.isAllowed(token,base+"/connections","POST"));
         assertFalse(policy.isAllowedForProject(token,PROJECT));
         assertFalse(policy.hasPermission(token,PROJECT,"approve"));
+    }
+
+    @Test
+    void designAndPublishingAreIndependentAcrossProjects() {
+        String other = "22222222-2222-2222-2222-222222222222";
+        var jwt = Jwt.withTokenValue("test-token").header("alg","none").claim("sub","publisher")
+            .claim("project_permissions",Map.of(
+                PROJECT,List.of("read","design"),
+                other,List.of("read","publish","approve-analyst"))).build();
+        var token = new JwtAuthenticationToken(jwt,List.of());
+        String projectBase = "/api/v1/projects/"+PROJECT;
+        String otherBase = "/api/v1/projects/"+other;
+        String review = "/rfc-reviews/review";
+        assertTrue(policy.isAllowed(token,projectBase+"/change-sets/draft/compensate","POST"));
+        assertFalse(policy.isAllowed(token,otherBase+"/change-sets/draft/compensate","POST"));
+        assertFalse(policy.isAllowed(token,projectBase+review+"/delivery/confirm","POST"));
+        assertTrue(policy.isAllowed(token,otherBase+review+"/delivery/confirm","POST"));
+        assertTrue(policy.hasPermission(token,other,"approve-analyst"));
+        assertFalse(policy.hasPermission(token,other,"approve-tech-lead"));
+        assertFalse(policy.hasPermission(token,PROJECT,"approve-analyst"));
     }
 
     private JwtAuthenticationToken token(List<String> projects, List<SimpleGrantedAuthority> authorities) {

@@ -2,8 +2,9 @@ import { createServer } from 'node:http';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
 const port = Number(process.env.SDDP_TEST_IDP_PORT || 18745);
-const app = 'http://127.0.0.1:18746';
+const app = new URL(process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18746').origin;
 const issuer = process.env.SDDP_TEST_IDP_ISSUER || 'http://127.0.0.1:'+port;
+const browserOrigin = new URL(process.env.SDDP_TEST_IDP_BROWSER_ORIGIN ?? issuer).origin;
 const { privateKey, publicKey } = generateKeyPairSync('rsa',{modulusLength:2048});
 const jwk = {...publicKey.export({format:'jwk'}),kid:'fixture',alg:'RS256',use:'sig'};
 const codes = new Map();
@@ -16,7 +17,7 @@ createServer(async (req,res)=>{
   const url = new URL(req.url,issuer);
   const json = (body,status=200) => res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(body));
   if (url.pathname==='/.well-known/openid-configuration') return json({
-    issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',
+    issuer,authorization_endpoint:browserOrigin+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',
     response_types_supported:['code'],subject_types_supported:['public'],
     id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['client_secret_basic']
   });
@@ -51,8 +52,10 @@ createServer(async (req,res)=>{
     const {nonce,subject} = codes.get(code);
     codes.delete(code);
     const now = Math.floor(Date.now()/1000);
+    const readOnly = /^fixture-read-([a-f0-9-]{36})$/.exec(subject);
+    const grants = readOnly ? {project_permissions:{[readOnly[1]]:['read']}} : {roles:['SDDP_ADMIN']};
     return json({access_token:'fixture-access',token_type:'Bearer',expires_in:300,id_token:token({
-      iss:issuer,aud:'sddp-test',sub:subject,iat:now,exp:now+300,nonce,roles:['SDDP_ADMIN']
+      iss:issuer,aud:'sddp-test',sub:subject,iat:now,exp:now+300,nonce,...grants
     })});
   }
   json({error:'not_found'},404);

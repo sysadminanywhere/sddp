@@ -6,6 +6,7 @@ const {chromium} = require('playwright');
   const origin=new URL(process.env.SDDP_TEST_ORIGIN);
   assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
   const requests=[];
+  const providerPort=Number(process.env.SDDP_TEST_AI_PORT ?? 18752);
   let nextResponse;
   let releaseFirstStream;
   let firstStream=new Promise(resolve=>{ releaseFirstStream=resolve; });
@@ -31,7 +32,7 @@ const {chromium} = require('playwright');
       choices:[{message:{content:'## Proposed requirement'}}]
     }));
   });
-  await new Promise((resolve,reject)=>provider.once('error',reject).listen(18752,'127.0.0.1',resolve));
+  await new Promise((resolve,reject)=>provider.once('error',reject).listen(providerPort,'127.0.0.1',resolve));
   let browser,page,project;
   const api='/api/v1/projects';
   try {
@@ -45,7 +46,7 @@ const {chromium} = require('playwright');
     const route=base+'/'+spec.id;
     await page.goto('/specifications.html?projectId='+project+'&specification='+spec.id);
     await page.getByText('AI skills',{exact:true}).click();
-    await page.getByText('LOCAL · 127.0.0.1:18752 · fixture').waitFor();
+    await page.getByText('LOCAL · 127.0.0.1:'+providerPort+' · fixture').waitFor();
     await page.getByRole('combobox',{name:'AI skill version'}).selectOption({label:'Draft OpenAPI · v1'});
     await page.getByRole('button',{name:'Generate proposal'}).click();
     try {
@@ -99,13 +100,44 @@ const {chromium} = require('playwright');
       revision:savedRfc.version,skill:'draft-openapi',version:1,allowRemote:false}});
     try {
       await waiting;
-      savedRfc.document.blocks[0].markdown='Newer manual edit';
+      savedRfc.document.blocks[0].markdown='Newer manual edit!';
       const changed=await page.request.patch(route,{data:savedRfc.document,headers:{'If-Match':latest.headers().etag}});
       assert.equal(changed.status(),200);
     } finally { releaseProvider(); }
     assert.equal((await inFlight).status(),409);
     assert.equal((await (await page.request.get(route+'/ai-runs')).json())[0].status,'STALE');
-    console.log('Versioned AI skill, local provider and explicit discard/accept passed');
+    await page.reload();
+    const peer=await browser.newPage({baseURL:origin.origin});
+    await peer.goto(page.url());
+    async function join(participant) {
+      await participant.getByRole('button',{name:'Open shared draft'}).or(participant.getByRole('button',{name:'Join live draft'})).click();
+      await participant.getByText('Live draft connected',{exact:true}).waitFor();
+    }
+    await Promise.all([join(page),join(peer)]);
+    await page.getByText('AI skills',{exact:true}).click();
+    await page.getByRole('button',{name:'Generate proposal'}).click();
+    await page.getByRole('button',{name:'Share AI proposal'}).click();
+    await peer.getByText('AI · pending · ## Proposed requirement',{exact:true}).waitFor();
+    await peer.getByRole('button',{name:'Reject proposal',exact:true}).click();
+    await page.getByText('AI · rejected · ## Proposed requirement',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('textbox',{name:'Live block 1'}).inputValue(),'Newer manual edit!');
+    await page.getByRole('button',{name:'Generate proposal'}).click();
+    await page.getByRole('button',{name:'Share AI proposal'}).click();
+    await peer.getByText('AI · pending · ## Proposed requirement',{exact:true}).waitFor();
+    await peer.getByRole('textbox',{name:'Live block 2'}).fill('Independent human edit');
+    await page.waitForFunction(()=>document.querySelectorAll('#fields textarea')[1]?.value==='Independent human edit');
+    await peer.getByRole('textbox',{name:'Edit replacement'}).fill('Reviewed AI text');
+    await peer.getByRole('button',{name:'Accept proposal',exact:true}).click();
+    await page.getByText('AI · accepted · Reviewed AI text',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Save live revision'}).click();
+    await page.waitForFunction(async ({route,revision})=>(await (await fetch(route)).json()).version>revision,
+      {route,revision:savedRfc.version+1});
+    const shared=(await (await page.request.get(route)).json()).document;
+    assert.equal(shared.blocks[0].markdown,'Reviewed AI text');
+    assert.equal(shared.blocks[1].markdown,'Independent human edit');
+    assert.equal(shared.discussions.find(item=>item.state==='accepted')?.aiRun?.length,36);
+    assert.equal(shared.discussions.find(item=>item.state==='rejected')?.aiRun?.length,36);
+    console.log('Versioned AI skills, stale-run protection and shared AI proposal review passed');
   } finally {
     if (page && project) await page.request.delete(api+'/'+project);
     if (browser) await browser.close();

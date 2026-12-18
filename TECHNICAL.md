@@ -10,6 +10,8 @@ The importer resolves services, API versions, connections and mapping rules agai
 
 ### Delivery operations
 
+The database flag `projects.require_rfc` enables mandatory RFC for an existing project. Enable it after preparing the project's topology and configuring personal OIDC reviews. Catalog, environment and connection changes require the approved RFC application transaction. Graph positions can still be saved. Deleting the project requires disabling the flag first. The default is off.
+
 `GET /api/v1/projects/{projectId}/rfc-reviews/delivery-health` returns the project queue's pending, running, failed and reconciliation counts. It also reports expired claims, unresolved retries, oldest pending age, and the time and age of the last successful publication or reconciliation. Poll this endpoint with project read access. Successful actions recorded before V28 have no completion timestamp. Timing fields without recorded evidence are null.
 
 ---
@@ -379,7 +381,8 @@ Resolves active executor via `ObjectProvider<PluginExecutor>` — exactly one mu
 
 ## Security Model
 
-- **OIDC/JWT resource-server protection** requires `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI`. The browser UI has no OIDC sign-in flow. Use an authenticated HTTPS gateway for remote browser access.
+- **OIDC/JWT resource-server protection** uses `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI`. Browser login also requires `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback `/login/oauth2/code/sddp` with the IdP. If the gateway terminates TLS, set `SERVER_FORWARD_HEADERS_STRATEGY=framework` on a dedicated backend listener and configure the trusted gateway to overwrite forwarded headers.
+- For local DEV login and revocation tests, run `docker compose -f docker-compose.dev.yml -f docker-compose.dev-oidc.yml up -d app dev-idp` and open `http://127.0.0.1:8080/`. The override publishes the app and the fixture IdP on loopback. The fixture issues administrator identities for local tests.
 - **Stored data** includes topology metadata and the actor identifier in audit events. Keep secrets and personal data out of user-entered topology fields.
 - **Protected environment writes** require the confirmation header for connection changes, promotion into the environment, code changes, and deletion
 - **Delete guards** prevent orphaned references (HTTP 409)

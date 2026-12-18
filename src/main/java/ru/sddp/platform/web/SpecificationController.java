@@ -22,9 +22,10 @@ public class SpecificationController {
     public record Block(@NotNull UUID id, @NotNull @Size(max=200000) String markdown) {}
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record Discussion(@NotNull UUID id,@NotNull UUID block,@Min(0) int start,@Min(0) int end,
-                             @NotNull @Size(max=8000) String quote,@NotBlank @Size(max=8000) String text,
+                             @NotNull @Size(max=8000) String quote,@NotNull @Size(max=8000) String text,
                              @Pattern(regexp="comment|pending|accepted|rejected") @NotNull String state,
-                             UUID parent,@Size(max=512) @Pattern(regexp="(?:/(?:[^~/]|~[01])*)+") String pointer) {}
+                             UUID parent,@Size(max=512) @Pattern(regexp="(?:/(?:[^~/]|~[01])*)+") String pointer,
+                             UUID aiRun) {}
     public record Document(@Min(1) @Max(1) int format, @NotEmpty @Size(max=500) List<@NotNull @Valid Block> blocks,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
         @Size(max=500) List<@NotNull @Valid Discussion> discussions) {}
@@ -106,7 +107,11 @@ public class SpecificationController {
     public ResponseEntity<?> read(@PathVariable UUID projectId, @PathVariable UUID id,
                                   @RequestParam(required=false) Long version) {
         var rows = db.queryForList("""
-            select s.id,s.title,r.version,r.document::text as document from specifications s
+            select s.id,s.title,r.version,r.document::text as document,
+                coalesce((select review.status from rfc_reviews review where review.project_id=s.project_id
+                    and review.specification_id=s.id and review.revision=r.version
+                    order by (review.status='APPROVED') desc,review.submitted_at desc limit 1),'DRAFT') as status
+            from specifications s
             join spec_revisions r on r.project_id=s.project_id and r.spec_id=s.id
             where s.project_id=? and s.id=? and r.version=coalesce(?,s.version)
             """,projectId,id,version);
@@ -125,7 +130,7 @@ public class SpecificationController {
                                   @Valid @RequestBody Document document, Principal user) {
         if (document.blocks().stream().map(Block::id).distinct().count() != document.blocks().size())
             throw new IllegalArgumentException("Duplicate block ID");
-        validateDiscussions(document);
+        validateDiscussions(projectId,id,document);
         var versions = db.queryForList("""
             select version from specifications where project_id=? and id=? for update
             """,Long.class,projectId,id);
@@ -144,12 +149,19 @@ public class SpecificationController {
         return read(projectId,id,current+1);
     }
 
-    private void validateDiscussions(Document document) {
+    private void validateDiscussions(UUID projectId, UUID id, Document document) {
         if (document.discussions()==null) return;
         var index=new HashMap<UUID,Discussion>();
         for (var item : document.discussions()) {
             if (index.putIfAbsent(item.id(),item)!=null || item.start()>item.end())
                 throw new IllegalArgumentException("Invalid discussion anchor");
+            if ("comment".equals(item.state()) && item.text().isBlank())
+                throw new IllegalArgumentException("Empty comment");
+            if (item.aiRun()!=null && ("comment".equals(item.state()) || !Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from rfc_ai_runs where project_id=? and specification_id=?
+                    and id=? and block_id=? and status='PREVIEW')
+                """,Boolean.class,projectId,id,item.aiRun(),item.block()))))
+                throw new IllegalArgumentException("AI run does not belong to this RFC block");
         }
         for (var item : document.discussions()) {
             var seen=new HashSet<UUID>();

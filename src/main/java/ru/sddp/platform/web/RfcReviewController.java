@@ -18,11 +18,12 @@ import ru.sddp.platform.config.ProjectAccessPolicy;
 @RequestMapping("/api/v1/projects/{projectId}/rfc-reviews")
 @ConditionalOnProperty(name={"sddp.specifications.enabled","sddp.security.oidc.enabled"},havingValue="true")
 public class RfcReviewController {
-    private static final String POLICY="rfc-review-v1";
     public enum Role { ANALYST, TECH_LEAD }
     public record Submit(@NotNull UUID specification,@Min(1) long revision,@NotNull UUID changeSet,
                          @NotBlank @Size(max=50) String environment) {}
     public record Decision(@NotNull Role role,boolean accepted,@NotBlank @Size(max=2000) String reason) {}
+    public record ExceptionReason(@NotBlank @Size(max=100) String code,@NotBlank @Size(max=512) String source,
+                                   @NotBlank @Size(max=2000) String reason) {}
     public record DeliveryFile(String path,String content) {}
     public record DeliveryPreview(UUID review,long revision,String candidate,List<DeliveryFile> files) {}
     private final JdbcTemplate db;
@@ -82,7 +83,7 @@ public class RfcReviewController {
         var row=rows.getFirst();
         if (!"APPROVED".equals(row.get("status"))) throw conflict("The candidate is not approved");
         if (row.get("applied_result")!=null) return review(projectId,id);
-        if (!POLICY.equals(row.get("policy_version"))) throw conflict("The review policy changed");
+        if (!ChangeSetController.HEALTH_POLICY.equals(row.get("policy_version"))) throw conflict("The review policy changed");
         UUID set=(UUID)row.get("change_set_id");
         long revision=(Long)row.get("revision");
         String environment=(String)row.get("environment");
@@ -110,7 +111,7 @@ public class RfcReviewController {
             insert into rfc_reviews(id,project_id,specification_id,revision,change_set_id,environment,candidate_hash,
                 policy_version,status,submitted_by) values (?,?,?,?,?,?,?,?,'IN_REVIEW',?) on conflict do nothing
             """,id,projectId,input.specification(),input.revision(),input.changeSet(),input.environment(),
-            health.candidate(),POLICY,identity);
+            health.candidate(),health.policyVersion(),identity);
         if (created!=1) throw conflict("Candidate already has an open review");
         return review(projectId,id);
     }
@@ -128,7 +129,47 @@ public class RfcReviewController {
         result.put("decisions",db.queryForList("""
             select reviewer_role,actor,accepted,reason,decided_at from rfc_review_decisions where review_id=? order by decided_at
             """,id));
+        result.put("recommended_owners",db.queryForList("""
+            select distinct owner.service_id,owner.name,owner.url from change_operations o
+            join service_owners owner on owner.project_id=o.project_id and owner.service_id::text in
+                (o.proposed->>'source',o.proposed->>'target',o.proposed->>'serviceId',o.payload->>'serviceId')
+            where o.project_id=? and o.change_set_id=? and (o.environment is null or o.environment=?)
+            order by owner.name,owner.service_id
+            """,projectId,result.get("change_set_id"),result.get("environment")));
+        result.put("exceptions",db.queryForList("""
+            select id,actor,reason,candidate_hash,policy_version,finding->>'code' as code,finding->>'source' as source,created_at
+            from rfc_review_exceptions where review_id=? order by created_at,id
+            """,id));
         return result;
+    }
+
+    @PostMapping("/{id}/exceptions")
+    @Transactional
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void recordException(@PathVariable UUID projectId,@PathVariable UUID id,
+                                @Valid @RequestBody ExceptionReason input,Authentication auth) {
+        String identity=actor(auth);
+        if (!permissions.hasPermission(auth,projectId.toString(),"approve-tech-lead"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Tech lead permission required");
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        var rows=db.queryForList("select * from rfc_reviews where project_id=? and id=? for update",projectId,id);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Review not found");
+        var row=rows.getFirst();
+        if (!"IN_REVIEW".equals(row.get("status")) || !ChangeSetController.HEALTH_POLICY.equals(row.get("policy_version")))
+            throw conflict("Review is closed or its policy changed");
+        UUID set=(UUID)row.get("change_set_id");
+        long revision=(Long)row.get("revision");
+        lockCandidate(projectId,(UUID)row.get("specification_id"),revision,set);
+        var health=sets.health(projectId,set,(String)row.get("environment"),revision);
+        if (!health.candidate().equals(row.get("candidate_hash"))) throw conflict("The reviewed candidate changed");
+        var finding=health.findings().stream().map(ChangeSetController.LocatedFinding::finding)
+            .filter(item->item.code().equals(input.code()) && item.source().equals(input.source()))
+            .filter(item->!"ERROR".equals(item.severity()) && !"PASSED".equals(item.status())).findFirst()
+            .orElseThrow(()->conflict("Only a current nonblocking finding can be recorded as an exception"));
+        db.update("""
+            insert into rfc_review_exceptions(review_id,actor,reason,candidate_hash,policy_version,finding)
+            values (?,?,?,?,?,cast(? as jsonb))
+            """,id,identity,input.reason().strip(),health.candidate(),health.policyVersion(),json.writeValueAsString(finding));
     }
 
     @GetMapping("/{id}/delivery-preview")
@@ -165,7 +206,7 @@ public class RfcReviewController {
         var rows=db.queryForList("select * from rfc_reviews where project_id=? and id=? for update",projectId,id);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Review not found");
         var row=rows.getFirst();
-        if (!"IN_REVIEW".equals(row.get("status")) || !POLICY.equals(row.get("policy_version")))
+        if (!"IN_REVIEW".equals(row.get("status")) || !ChangeSetController.HEALTH_POLICY.equals(row.get("policy_version")))
             throw conflict("Review is closed or its policy changed");
         var set=(UUID)row.get("change_set_id");
         long revision=(Long)row.get("revision");
@@ -196,8 +237,9 @@ public class RfcReviewController {
 
     private ChangeSetController.Health checkedCandidate(UUID projectId,UUID set,long revision,String environment) {
         var health=sets.health(projectId,set,environment,revision);
-        if (health.findings().stream().anyMatch(entry->"ERROR".equals(entry.finding().severity())))
+        if (health.blocksReview())
             throw conflict("Resolve blocking Architecture Health findings before review");
+        sets.saveHealth(projectId,health);
         return health;
     }
 
