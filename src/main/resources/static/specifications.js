@@ -263,7 +263,10 @@
       publishGitLab.type='checkbox';
       publishGitLab.checked=data.plan?.payload.publishGitLab ?? true;
       const gitLabLabel=document.createElement('label');
-      gitLabLabel.append(publishGitLab,' '+tr('Create GitLab merge request','Создать Merge Request в GitLab'));
+      const publishLabel=data.gitProvider==='GITHUB'
+        ? tr('Create GitHub pull request','Создать Pull Request в GitHub')
+        : tr('Create GitLab merge request','Создать Merge Request в GitLab');
+      gitLabLabel.append(publishGitLab,' '+publishLabel);
       prepare.textContent=tr('Prepare delivery plan','Подготовить план поставки');
       prepare.onclick=()=>run(prepare,()=>{
         const items=tasks.value.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
@@ -349,7 +352,7 @@
       pack.href=route+'/plans/'+plan.id+'/package';
       pack.textContent=tr('Download development package','Скачать пакет разработки');
       panel.append(pack);
-      if (plan.payload.build) {
+      if (data.canBuild && plan.payload.build) {
         const build=document.createElement('a');
         build.href=route+'/plans/'+plan.id+'/build';
         build.textContent=tr('Download pinned Java build','Скачать закреплённую Java-сборку');
@@ -1738,22 +1741,54 @@
 
   $('knowledge-label').textContent=tr('Search project knowledge','Поиск по знаниям проекта');
   $('knowledge-submit').textContent=tr('Search','Найти');
+  $('knowledge-mode').setAttribute('aria-label',tr('Search mode','Режим поиска'));
+  $('knowledge-mode').replaceChildren(new Option(tr('Text','Текстовый'),'TEXT'),
+    new Option(tr('Semantic','Семантический'),'SEMANTIC'));
+  $('knowledge-refresh').textContent=tr('Refresh semantic index','Обновить семантический индекс');
+  $('knowledge-refresh').onclick=async ()=>{
+    const project=projectBase();
+    $('knowledge-refresh').disabled=true;
+    $('knowledge-submit').disabled=true;
+    try {
+      let state;
+      do {
+        state=await (await request(project+'/knowledge/semantic',{method:'POST'})).json();
+        feedback(tr('Indexed passages','Проиндексировано фрагментов')+' '+(state.total-state.pending)+' / '+state.total);
+      } while (state.pending>0 && project===projectBase());
+    } catch(e) { feedback(e.message); }
+    finally {
+      $('knowledge-refresh').disabled=false;
+      $('knowledge-submit').disabled=false;
+    }
+  };
   $('knowledge-search').onsubmit=async event=>{
     event.preventDefault();
     const project=projectBase();
     const q=encodeURIComponent($('knowledge-query').value.trim());
     const output=$('knowledge-results');
+    const semantic=$('knowledge-mode').value==='SEMANTIC';
     $('knowledge-submit').disabled=true;
+    $('knowledge-refresh').disabled=true;
     try {
-      const [documents,knowledge]=await Promise.all([
-        request(project+'/specifications/search?q='+q).then(response=>response.json()),
-        request(project+'/knowledge/search?q='+q).then(response=>response.json())
-      ]);
-      if (project!==projectBase()) return;
       output.replaceChildren();
+      let results;
+      if (semantic) {
+        const response=await window.SDDP.sessionFetch(project+'/knowledge/search?mode=SEMANTIC&q='+q);
+        if (response.status===409) throw Error(tr('Refresh the semantic index and try again.',
+          'Обновите семантический индекс и повторите поиск.'));
+        if (!response.ok) throw Error(failed+' HTTP '+response.status);
+        results=await response.json();
+      } else {
+        const [documents,knowledge]=await Promise.all([
+          request(project+'/specifications/search?q='+q).then(response=>response.json()),
+          request(project+'/knowledge/search?q='+q).then(response=>response.json())
+        ]);
+        results=[...documents,...knowledge];
+      }
+      if (project!==projectBase()) return;
       const projectId=window.SDDP.state.projectId;
       const url=(page,params)=>'/' + page + '.html?'+new URLSearchParams({projectId,...params});
-      for (const result of [...documents,...knowledge]) {
+      for (const result of results) {
         const row=document.createElement('li');
         if (result.kind==='GLOSSARY' || result.kind==='STANDARD') {
           const entry=document.createElement('details');
@@ -1784,7 +1819,10 @@
       }
       if (!output.childElementCount) feedback(tr('No matching entries','Совпадений нет'));
     } catch(e) { feedback(e.message); }
-    finally { $('knowledge-submit').disabled=false; }
+    finally {
+      $('knowledge-submit').disabled=false;
+      $('knowledge-refresh').disabled=false;
+    }
   };
 
   $('create').onsubmit = async event => {
@@ -1815,6 +1853,10 @@
   onReady(() => {
     if (!requireProject()) return;
     base = projectBase() + '/specifications';
+    request(projectBase()+'/knowledge/semantic').then(response=>response.json()).then(status=>{
+      $('knowledge-mode').hidden=!status.enabled;
+      $('knowledge-refresh').hidden=!status.canRefresh;
+    }).catch(()=>{});
     $('back').href = projectUrl();
     $('architecture').textContent = tr('Architecture history','История архитектуры');
     $('ai-heading').textContent = tr('AI skills','Навыки AI');

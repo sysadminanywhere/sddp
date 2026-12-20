@@ -53,6 +53,9 @@ sddp:
   specifications:
     enabled: true
     collaboration-enabled: true
+  knowledge:
+    embedding-endpoint: ${SDDP_KNOWLEDGE_EMBEDDING_ENDPOINT:}
+    embedding-model: ${SDDP_KNOWLEDGE_EMBEDDING_MODEL:}
   audit:
     retention-days: ${SDDP_AUDIT_RETENTION_DAYS:90}
   security:

@@ -5,10 +5,14 @@ import java.util.Map;
 import java.util.UUID;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import ru.sddp.platform.config.ProjectAccessPolicy;
+import ru.sddp.platform.service.ProjectSemanticSearch;
 import ru.sddp.platform.service.ProjectService;
 import ru.sddp.platform.service.ResourceNotFoundException;
 
@@ -17,13 +21,19 @@ import ru.sddp.platform.service.ResourceNotFoundException;
 @ConditionalOnProperty(name="sddp.specifications.enabled",havingValue="true")
 public class ProjectKnowledgeController {
     public enum Kind { GLOSSARY, STANDARD }
+    public enum SearchMode { TEXT, SEMANTIC }
     public record Entry(@NotNull Kind kind,@NotBlank @Size(max=240) String title,@NotBlank @Size(max=12000) String content) {}
     private final JdbcTemplate db;
     private final ProjectService projects;
+    private final ProjectSemanticSearch semantic;
+    private final ObjectProvider<ProjectAccessPolicy> permissions;
 
-    public ProjectKnowledgeController(JdbcTemplate db,ProjectService projects) {
+    public ProjectKnowledgeController(JdbcTemplate db,ProjectService projects,ProjectSemanticSearch semantic,
+            ObjectProvider<ProjectAccessPolicy> permissions) {
         this.db=db;
         this.projects=projects;
+        this.semantic=semantic;
+        this.permissions=permissions;
     }
 
     @PutMapping("/{slug}")
@@ -47,10 +57,12 @@ public class ProjectKnowledgeController {
     }
 
     @GetMapping("/search")
-    public List<Map<String,Object>> search(@PathVariable UUID projectId,@RequestParam String q) {
+    public List<Map<String,Object>> search(@PathVariable UUID projectId,@RequestParam String q,
+            @RequestParam(defaultValue="TEXT") SearchMode mode) {
         projects.require(projectId);
         String query=q.strip();
         if (query.length()<2 || query.length()>120) throw new IllegalArgumentException("Search text must be 2–120 characters");
+        if (mode==SearchMode.SEMANTIC) return semantic.search(projectId,query);
         return db.queryForList("""
             with terms as (select cast(? as uuid) p,lower(cast(? as text)) q),
             matches as (
@@ -72,5 +84,20 @@ public class ProjectKnowledgeController {
             )
             select * from matches order by title,kind,id limit 40
             """,projectId,query);
+    }
+
+    @GetMapping("/semantic")
+    public Map<String,Object> semanticStatus(@PathVariable UUID projectId,Authentication auth) {
+        projects.require(projectId);
+        var status=semantic.status(projectId);
+        var policy=permissions.getIfAvailable();
+        return Map.of("enabled",status.enabled(),"pending",status.pending(),"total",status.total(),
+            "canRefresh",status.enabled() && (policy==null || policy.hasPermission(auth,projectId.toString(),"design")));
+    }
+
+    @PostMapping("/semantic")
+    public ProjectSemanticSearch.Status refreshSemantic(@PathVariable UUID projectId) {
+        projects.require(projectId);
+        return semantic.refresh(projectId);
     }
 }

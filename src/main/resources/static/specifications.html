@@ -35,7 +35,9 @@
     <form id="knowledge-search" class="button-row section-gap">
       <label id="knowledge-label" for="knowledge-query"></label>
       <input id="knowledge-query" type="search" minlength="2" maxlength="120" required>
+      <select id="knowledge-mode" hidden></select>
       <button id="knowledge-submit"></button>
+      <button id="knowledge-refresh" type="button" class="secondary" hidden></button>
     </form>
     <ul id="knowledge-results"></ul>
     <p id="feedback" role="status"></p>

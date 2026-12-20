@@ -1,12 +1,37 @@
 import {readFileSync} from 'node:fs';
+import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
-const documents=['docs/AIRGAP.md','docs/E11_OPERATIONAL_ACCEPTANCE.md','docs/ADR-001-specifications.md',
+const datasetPath=process.argv[2];
+const dataset=datasetPath ? JSON.parse(readFileSync(datasetPath,'utf8')) : null;
+const base=datasetPath ? dirname(resolve(datasetPath)) : fileURLToPath(new URL('../',import.meta.url));
+if (datasetPath && (!Array.isArray(dataset?.documents) || !Array.isArray(dataset?.questions)))
+  throw Error('Dataset must contain documents and questions arrays');
+const documents=dataset?.documents ?? ['docs/AIRGAP.md','docs/E11_OPERATIONAL_ACCEPTANCE.md','docs/ADR-001-specifications.md',
   'docs/OPENAPI_COMPATIBILITY.md','TECHNICAL.md'];
-const passages=documents.flatMap(file=>readFileSync(new URL('../'+file,import.meta.url),'utf8')
-  .split(/(?=^#{1,4} )/m).map(section=>{
-    const [title,...lines]=section.split(/\r?\n/);
-    return {file,title:title.replace(/^#+ /,''),text:lines.join('\n')};
-  }).filter(item=>item.title && item.text.trim()));
+function readPassages(file) {
+  const markdown=readFileSync(resolve(base,file),'utf8');
+  const sections=[];
+  let title='', lines=[], fence;
+  for (const line of markdown.split(/\r?\n/)) {
+    const marker=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (marker) {
+      if (!fence) fence=marker[1];
+      else if (marker[1][0]===fence[0] && marker[1].length>=fence.length && !marker[2].trim()) fence=undefined;
+    }
+    const heading=!fence && line.match(/^#{1,4} (.+)$/);
+    if (heading) {
+      if (title && lines.some(line=>line.trim())) sections.push({file,title,text:lines.join('\n')});
+      title=heading[1];
+      lines=[];
+    } else {
+      lines.push(line);
+    }
+  }
+  if (title && lines.some(line=>line.trim())) sections.push({file,title,text:lines.join('\n')});
+  return sections;
+}
+const passages=documents.flatMap(readPassages);
 const tokens=value=>(value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(term=>term.length>2);
 const frequencies=new Map();
 for (const passage of passages) {
@@ -23,7 +48,7 @@ function vector(text) {
   return new Map([...weights].map(([token,weight])=>[token,weight/length]));
 }
 const embeddings=passages.map(passage=>vector(passage.title+' '+passage.title+' '+passage.text));
-const questions=[
+const questions=dataset?.questions ?? [
   ['build Kafka clients in an isolated environment','docs/AIRGAP.md','Build and run the Kafka clients'],
   ['restore database after an upgrade','docs/AIRGAP.md','Update and restore'],
   ['prepare archive kit for offline install','docs/AIRGAP.md','Prepare the kit'],
@@ -31,36 +56,69 @@ const questions=[
   ['browser OIDC','TECHNICAL.md','Security model'],
   ['checksum of a portable RFC archive','docs/AIRGAP.md','Transfer RFC history and rehearse rollback'],
   ['снимок архитектуры и UUID','docs/ADR-001-specifications.md','Карта записей на 9e82489'],
-  ['OpenAPI compatibility 0.4.0','docs/OPENAPI_COMPATIBILITY.md','Проверка на 0.4.0-SNAPSHOT']
+  ['OpenAPI compatibility 0.4.0','docs/OPENAPI_COMPATIBILITY.md','Проверка на 0.4.0-SNAPSHOT'],
+  ['При переносе согласованных RFC в другой контур как сохранить ссылки на объекты с новыми идентификаторами?','docs/AIRGAP.md','Transfer RFC history and rehearse rollback'],
+  ['Какие образы заранее передать на площадку без доступа к registry, если там нужны Kafka-клиенты?','docs/AIRGAP.md','Prepare the kit'],
+  ['Как запустить комплект в закрытом сегменте так, чтобы Docker не скачивал образы?','docs/AIRGAP.md','Install in the isolated environment'],
+  ['Как разработчику собрать скачанный Java SDK, если Maven Central недоступен?','docs/AIRGAP.md','Build the Java library'],
+  ['Где взять адрес брокера и тему для проверки обмена событием заказа?','docs/AIRGAP.md','Build and run the Kafka clients'],
+  ['Как проверить резервную копию БД до вывода предыдущего комплекта из эксплуатации?','docs/AIRGAP.md','Update and restore'],
+  ['How many seconds did the oldest pending delivery wait in the five-state fixture?','docs/E11_OPERATIONAL_ACCEPTANCE.md','Очередь поставки'],
+  ['How long did it take to rebuild the architecture IR at p95?','docs/E11_OPERATIONAL_ACCEPTANCE.md','Замеры'],
+  ['Как выяснить, какая схема запросов была проверена при повторном импорте внешнего OpenAPI в релизе 0.4.0?','docs/OPENAPI_COMPATIBILITY.md','Проверка на 0.4.0-SNAPSHOT'],
+  ['Как ограничить доступ команды к проектам через корпоративный поставщик удостоверений?','TECHNICAL.md','Security Model'],
+  ['Как подтвердить изменение связей в защищённом окружении?','TECHNICAL.md','Protected Environments'],
+  ['Как восстановить PostgreSQL в отдельный том для проверки восстановления production?','TECHNICAL.md','Database backup and recovery']
 ];
+if (!passages.length || !questions.length) throw Error('Provide documents and labelled questions');
+for (const [question,file,title] of questions) {
+  if (typeof question!=='string' || !question.trim() || typeof title!=='string')
+    throw Error('Missing question or reference: '+file+' / '+title);
+  const matches=passages.filter(item=>item.file===file && item.title.toLowerCase()===title.toLowerCase());
+  if (matches.length!==1) throw Error('Missing or ambiguous reference: '+file+' / '+title);
+}
 let exactHits=0, cosineHits=0, exactReciprocal=0, cosineReciprocal=0;
 const semanticOrigin=process.env.SDDP_TEST_EMBED_ORIGIN;
 const semanticModel=process.env.SDDP_TEST_EMBED_MODEL ?? 'all-minilm';
 const openAiEmbeddings=process.env.SDDP_TEST_EMBED_API==='openai';
+let dimensions;
 async function embed(input) {
   const origin=new URL(semanticOrigin);
-  if (!['localhost','127.0.0.1'].includes(origin.hostname)) throw Error('Use a local embedding provider');
+  if (!['localhost','127.0.0.1','[::1]'].includes(origin.hostname)) throw Error('Use a local embedding provider');
   const response=await fetch(new URL(openAiEmbeddings ? '/v1/embeddings' : '/api/embed',origin),{method:'POST',
+    redirect:'error',signal:AbortSignal.timeout(120_000),
     headers:{'Content-Type':'application/json'},body:JSON.stringify(openAiEmbeddings
-      ? {input,model:semanticModel} : {input,model:semanticModel,truncate:true})});
+      ? {input,model:semanticModel} : {input,model:semanticModel,truncate:false})});
   if (!response.ok) throw Error(await response.text());
   const data=await response.json();
-  const embeddings=openAiEmbeddings ? data.data.sort((a,b)=>a.index-b.index).map(row=>row.embedding) : data.embeddings;
-  if (embeddings.length!==input.length) throw Error('Unexpected embedding count');
-  return embeddings.map(row=>{
+  const rows=openAiEmbeddings ? data.data.sort((a,b)=>a.index-b.index).map((row,index)=>{
+    if (row.index!==index) throw Error('Unexpected embedding index');
+    return row.embedding;
+  }) : data.embeddings;
+  if (rows.length!==input.length) throw Error('Unexpected embedding count');
+  return rows.map(row=>{
+    dimensions ??= row.length;
+    if (row.length!==dimensions || !row.every(Number.isFinite)) throw Error('Invalid embedding dimensions or values');
     const length=Math.hypot(...row);
     if (!length || !Number.isFinite(length)) throw Error('Invalid embedding');
     return row.map(value=>value/length);
   });
 }
+async function embedBatches(texts) {
+  const vectors=[];
+  for (let offset=0;offset<texts.length;offset+=4) vectors.push(...await embed(texts.slice(offset,offset+4)));
+  return vectors;
+}
 const semanticPassages=[];
 let semanticQuestions=[];
+let indexingMs, queryEmbeddingMs;
 if (semanticOrigin) {
-  for (let offset=0;offset<passages.length;offset+=12) {
-    semanticPassages.push(...await embed(passages.slice(offset,offset+12)
-      .map(item=>item.title+'\n'+item.text.slice(0,openAiEmbeddings ? 1400 : 2000))));
-  }
-  semanticQuestions=await embed(questions.map(([question])=>question));
+  const start=performance.now();
+  semanticPassages.push(...await embedBatches(passages.map(item=>item.title+'\n'+item.text)));
+  const indexed=performance.now();
+  semanticQuestions=await embedBatches(questions.map(([question])=>question));
+  indexingMs=Math.round(indexed-start);
+  queryEmbeddingMs=Math.round(performance.now()-indexed);
 }
 let semanticHits=0, semanticReciprocal=0;
 const findRank=(items,file,title)=>{
@@ -68,7 +126,6 @@ const findRank=(items,file,title)=>{
   return index<0 ? null : index+1;
 };
 for (const [index,[question,file,title]] of questions.entries()) {
-  if (!findRank(passages,file,title)) throw Error('Missing reference: '+file+' / '+title);
   const needle=question.toLowerCase();
   const exact=passages.filter(item=>(item.title+'\n'+item.text).toLowerCase().includes(needle))
     .sort((a,b)=>a.title.localeCompare(b.title));
@@ -81,7 +138,7 @@ for (const [index,[question,file,title]] of questions.entries()) {
   cosineHits+=b!==null && b<=5 ? 1 : 0;
   exactReciprocal+=a ? 1/a : 0;
   cosineReciprocal+=b ? 1/b : 0;
-  const row={question,exactRank:a,vectorRank:b};
+  const row={question,reference:{file,title},exactRank:a,vectorRank:b};
   if (semanticOrigin) {
     const queryEmbedding=semanticQuestions[index];
     const ranking=passages.map((passage,at)=>({passage,score:semanticPassages[at].reduce(
@@ -98,4 +155,4 @@ console.log(JSON.stringify({passages:passages.length,questions:questions.length,
   exact:{recallAt5:exactHits/questions.length,mrr:exactReciprocal/questions.length},
   vector:{recallAt5:cosineHits/questions.length,mrr:cosineReciprocal/questions.length},
   semantic:semanticOrigin ? {model:semanticModel,recallAt5:semanticHits/questions.length,
-    mrr:semanticReciprocal/questions.length} : undefined}));
+    mrr:semanticReciprocal/questions.length,dimensions,indexingMs,queryEmbeddingMs} : undefined}));

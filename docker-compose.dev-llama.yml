@@ -1,0 +1,24 @@
+services:
+  app:
+    environment:
+      SDDP_AI_MODE: LOCAL
+      SDDP_AI_ENDPOINT: http://127.0.0.1:11434/v1/chat/completions
+      SDDP_AI_MODEL: qwen2.5:0.5b
+  llama:
+    image: ${SDDP_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp@sha256:b5197d09c3a2c93bd2b8348b4e9c1080975213ed101f3af1b96276f27ab9a30b}
+    network_mode: service:app
+    command:
+      - --model
+      - /models/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      - --alias
+      - qwen2.5:0.5b
+      - --host
+      - 127.0.0.1
+      - --port
+      - "11434"
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "4"
+    volumes:
+      - ${SDDP_DEV_MODELS_DIR:?Set SDDP_DEV_MODELS_DIR to the local GGUF folder}:/models:ro

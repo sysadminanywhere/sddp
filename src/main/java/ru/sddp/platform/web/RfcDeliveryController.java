@@ -82,8 +82,11 @@ public class RfcDeliveryController {
             """,projectId,review);
         var result=new LinkedHashMap<String,Object>();
         boolean canPublish=permissions.hasPermission(auth,projectId.toString(),"publish");
-        result.put("available",adapters.available(projectId) && canPublish);
+        boolean available=adapters.available(projectId) && canPublish;
+        result.put("available",available);
         result.put("canSkip",canPublish);
+        result.put("canBuild",canBuild(auth));
+        if (available) result.put("gitProvider",adapters.target().gitProvider());
         if (!rows.isEmpty()) {
             var row=rows.getFirst();
             row.put("payload",json.readTree((String)row.get("payload")));
@@ -380,7 +383,7 @@ public class RfcDeliveryController {
     @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<byte[]> pinnedBuild(@PathVariable UUID projectId,@PathVariable UUID review,
                                                @PathVariable UUID plan,Authentication auth) {
-        if (auth==null || auth.getAuthorities().stream().noneMatch(a->"ROLE_SDDP_ADMIN".equals(a.getAuthority())))
+        if (!canBuild(auth))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Code generation administrator required");
         var stored=plan(projectId,review,plan,false);
         if (stored.get("confirmed_at")==null) throw conflict("Confirm delivery before building");
@@ -402,6 +405,10 @@ public class RfcDeliveryController {
             pin.path("environment").asText(),"sddp.delivery","RfcClient","1.0."+preview.revision()));
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip"))
             .header("Content-Disposition","attachment; filename=\"RFC-"+review+"-java.zip\"").body(zip);
+    }
+
+    private static boolean canBuild(Authentication auth) {
+        return auth!=null && auth.getAuthorities().stream().anyMatch(a->"ROLE_SDDP_ADMIN".equals(a.getAuthority()));
     }
 
     @PostMapping("/plans/{plan}/confirm")
