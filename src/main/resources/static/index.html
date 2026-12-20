@@ -20,6 +20,23 @@
       </div>
     </div>
 
+    <details id="new-project-design" class="card section-gap" hidden>
+      <summary data-i18n="index.aiDesign">Design a project with AI</summary>
+      <form id="project-design-prompt" class="form section-gap">
+        <label>
+          <span data-i18n="index.aiPrompt">Describe the project and the integration you want to design</span>
+          <textarea name="prompt" maxlength="4000" required></textarea>
+        </label>
+        <label id="project-design-remote" class="inline" hidden>
+          <input type="checkbox" name="allowRemote">
+          <span data-i18n="index.aiRemote">Allow sending this prompt to the configured remote AI</span>
+        </label>
+        <div class="button-row"><button type="submit" data-i18n="index.aiPreview">Generate project preview</button></div>
+      </form>
+      <p id="project-design-status" class="hint section-gap" role="status"></p>
+      <div id="project-design-preview"></div>
+    </details>
+
     <div class="layout layout-2">
       <section class="card">
         <div class="card-head"><h2 data-i18n="index.newProject">New project</h2></div>
@@ -54,6 +71,7 @@
 
   <script src="/i18n.js"></script>
   <script src="/common.js"></script>
+  <script src="/design-fields.js"></script>
   <script src="/projects.js"></script>
 </body>
 </html>

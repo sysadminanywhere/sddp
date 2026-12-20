@@ -98,6 +98,7 @@ public class OidcSecurityConfiguration {
                 .requestMatchers("/api/v1/browser-sessions/**").hasRole("SDDP_ADMIN")
                 .requestMatchers(HttpMethod.GET,"/api/v1/projects").authenticated()
                 .requestMatchers("/api/v1/projects", "/api/v1/projects/import").hasRole("SDDP_ADMIN")
+                .requestMatchers("/api/v1/project-designs", "/api/v1/project-designs/**").hasRole("SDDP_ADMIN")
                 .requestMatchers("/api/v1/projects/*").access(projectAuthorization)
                 .requestMatchers("/api/v1/projects/*/**").access(projectAuthorization)
                 .anyRequest().authenticated())

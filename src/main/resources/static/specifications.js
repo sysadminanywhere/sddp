@@ -1276,30 +1276,7 @@
         if (!current()) return;
         const edit=document.createElement('form');
         edit.className='form';
-        const fields=[
-          ['sourceService','Source service','Сервис-источник'],
-          ['targetService','Target service','Целевой сервис'],
-          ['apiName','API name','Имя API'],['apiVersion','API version','Версия API'],
-          ['requestSchema','Request schema (JSON)','Схема запроса (JSON)'],
-          ['responseSchema','Response schema (JSON)','Схема ответа (JSON)'],
-          ['host','Host','Хост'],['port','Port','Порт'],['path','Path','Путь'],
-          ['assumptions','Assumptions','Допущения']
-        ];
-        for (const [name,en,ru] of fields) {
-          const label=document.createElement('label');
-          const jsonField=name.endsWith('Schema');
-          const input=document.createElement(jsonField || name==='assumptions' ? 'textarea' : 'input');
-          input.name=name;
-          input.required=!['responseSchema','assumptions'].includes(name);
-          if (name==='port') {
-            input.type='number';
-            input.min='1';
-            input.max='65535';
-          }
-          input.value=jsonField ? (proposal[name] ? JSON.stringify(proposal[name],null,2) : '') : (proposal[name] ?? '');
-          label.append(tr(en,ru),input);
-          edit.append(label);
-        }
+        window.SDDP.designFields.append(edit,proposal);
         const stage=document.createElement('button');
         stage.textContent=tr('Add design to Change Set','Добавить проектирование в набор изменений');
         const discard=document.createElement('button');
@@ -1316,10 +1293,7 @@
           if (!current()) return;
           stage.disabled=true;
           try {
-            const design=Object.fromEntries(new FormData(edit));
-            for (const key of ['requestSchema','responseSchema'])
-              design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
-            design.port=Number(design.port);
+            const design=window.SDDP.designFields.read(edit);
             await post('/design',{revision:activeSpec.version,design});
             if (current()) $('compare').click();
           } catch(e) { status.textContent=e.message; }

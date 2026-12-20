@@ -96,6 +96,8 @@ The RFC editor streams AI output into a preview over SSE. Cancel closes the brow
 
 To try AI-assisted architecture in an existing project, open a saved RFC, select DEV, and capture and compare an architecture baseline. In **Design a DEV integration with AI**, describe two new services and their interaction. Edit the service names, API contract, connection settings and assumptions in the preview, then add the design to the Change Set. SDDP validates the projected IR. Apply the design after the normal RFC approvals. Remote processing requires explicit consent for the prompt.
 
+To start a new project with AI, open **Projects → Design a project with AI**. Describe the project and its DEV integration, then review and edit the name, purpose, two services, REST contract and connection. Select the confirmation checkbox and click **Create project and draft RFC**. SDDP creates the project and opens a draft RFC with the proposal in its Change Set. Applying that Change Set after RFC approval adds the proposed architecture to DEV. With OIDC enabled, this action requires the platform administrator role.
+
 For local DEV with llama.cpp, place `qwen2.5-0.5b-instruct-q4_k_m.gguf` in the folder named by `SDDP_DEV_MODELS_DIR` and run `docker compose -f docker-compose.dev.yml -f docker-compose.dev-llama.yml up -d`. The app and model server share a network namespace and the model endpoint listens on loopback.
 
 For local DEV with Ollama, run `docker compose -f docker-compose.dev.yml -f docker-compose.dev-ai.yml up -d`. With model registry access, preload the default model using `docker compose -f docker-compose.dev.yml -f docker-compose.dev-ai.yml exec ollama ollama pull qwen2.5:0.5b`. The Ollama model volume persists across restarts.

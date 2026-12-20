@@ -1,6 +1,7 @@
 package ru.sddp.platform.service;
 
 import jakarta.validation.Validator;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -19,6 +20,13 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class DevIntegrationDesigner {
+    private static final String DESIGN_FIELDS = """
+        The integration fields are sourceService, targetService, apiName, apiVersion,
+        requestSchema and responseSchema (JSON Schema objects), host, port (integer), path (beginning with /),
+        and assumptions (string). Use distinct service names and list any assumed values in assumptions.
+        Use a bare hostname such as "billing", with no scheme, port or path in the host field.
+        """;
+
     public record Design(@NotBlank @Size(max=120) String sourceService,
                          @NotBlank @Size(max=120) String targetService,
                          @NotBlank @Size(max=80) String apiName,
@@ -27,6 +35,9 @@ public class DevIntegrationDesigner {
                          @NotBlank @Size(max=253) String host, @Min(1) @Max(65535) int port,
                          @NotBlank @Size(max=512) @Pattern(regexp="/[^\\s]*") String path,
                          @Size(max=2000) String assumptions) {}
+
+    public record NewProject(@NotBlank @Size(max=240) String name, @NotBlank @Size(max=2000) String purpose,
+                             @NotNull @Valid Design integration) {}
 
     public record Projection(Map<UUID,ServiceNode> nodes, UUID apiId, ServiceApi api, ApiModels.Edge edge) {}
 
@@ -50,21 +61,34 @@ public class DevIntegrationDesigner {
     }
 
     public Design suggest(String prompt, boolean allowRemote) {
+        return suggest(prompt,allowRemote,"""
+            Design exactly two new services, one target request/response API and one REST connection in DEV.
+            Return only a JSON object with the integration fields below.
+            """+DESIGN_FIELDS,Design.class);
+    }
+
+    public NewProject suggestProject(String prompt, boolean allowRemote) {
+        return suggest(prompt,allowRemote,"""
+            Design a new project with exactly two services, one target request/response API and one REST connection in DEV.
+            Return only a JSON object with name (a short project name), purpose (a short description of the goal),
+            and integration (an object containing the fields below).
+            """+DESIGN_FIELDS,NewProject.class);
+    }
+
+    public RfcAiProvider.Status status() {
+        return provider.status();
+    }
+
+    private <T> T suggest(String prompt, boolean allowRemote, String instructions, Class<T> type) {
         var mode=provider.status().mode();
         if (mode==RfcAiProvider.Mode.DISABLED || (mode==RfcAiProvider.Mode.REMOTE && !allowRemote))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Enable AI or confirm remote processing");
         String context=mode==RfcAiProvider.Mode.REMOTE ? AiContextFilter.apply(prompt).markdown() : prompt;
         try {
-            String answer=provider.propose("""
-                Design exactly two new services, one target request/response API and one REST connection in DEV.
-                Return only a JSON object with fields sourceService, targetService, apiName, apiVersion,
-                requestSchema and responseSchema (JSON Schema objects), host, port (integer), path (beginning with /),
-                and assumptions (string). Use distinct service names and list any assumed values in assumptions.
-                Use a bare hostname such as "billing", with no scheme, port or path in the host field.
-                """, context).strip();
+            String answer=provider.propose(instructions,context).strip();
             if (answer.startsWith("```json") && answer.endsWith("```"))
                 answer=answer.substring(7,answer.length()-3).strip();
-            var design=json.readValue(answer,Design.class);
+            var design=json.readValue(answer,type);
             if (design==null || !validator.validate(design).isEmpty()) throw new IllegalArgumentException("Invalid design");
             return design;
         } catch (IllegalStateException | IllegalArgumentException | tools.jackson.core.JacksonException ex) {

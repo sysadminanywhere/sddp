@@ -114,6 +114,105 @@
     }
   });
 
+  function bindProjectDesign() {
+    const section=document.getElementById('new-project-design');
+    const prompt=document.getElementById('project-design-prompt');
+    const preview=document.getElementById('project-design-preview');
+    const message=document.getElementById('project-design-status');
+    const generate=prompt.querySelector('button');
+    const route='/api/v1/project-designs';
+    const post=(path,body)=>window.SDDP.api(route+path,{method:'POST',body});
+    window.SDDP.api(route).then(provider=>{
+      section.hidden=provider.mode==='DISABLED';
+      document.getElementById('project-design-remote').hidden=provider.mode!=='REMOTE';
+      prompt.elements.allowRemote.required=provider.mode==='REMOTE';
+    }).catch(()=>{});
+
+    prompt.addEventListener('submit',async event=>{
+      event.preventDefault();
+      if (generate.disabled) return;
+      generate.disabled=true;
+      preview.replaceChildren();
+      message.textContent='';
+      try {
+        const proposal=await post('/preview',{prompt:prompt.elements.prompt.value,
+          allowRemote:prompt.elements.allowRemote.checked});
+        const form=document.createElement('form');
+        form.className='form section-gap';
+        const fields=document.createElement('fieldset');
+        fields.className='form';
+        function projectField(name,key,tag,limit) {
+          const label=document.createElement('label');
+          const field=document.createElement(tag);
+          field.name=name;
+          field.value=proposal[name];
+          field.maxLength=limit;
+          field.required=true;
+          label.append(t(key),field);
+          fields.append(label);
+        }
+        projectField('name','index.systemName','input',240);
+        projectField('purpose','index.aiPurpose','textarea',2000);
+        window.SDDP.designFields.append(fields,proposal.integration);
+        const confirmation=document.createElement('input');
+        confirmation.type='checkbox';
+        confirmation.required=true;
+        const label=document.createElement('label');
+        label.className='inline';
+        label.append(confirmation,t('index.aiConfirm'));
+        const create=document.createElement('button');
+        create.textContent=t('index.aiCreate');
+        const discard=document.createElement('button');
+        discard.type='button';
+        discard.className='secondary';
+        discard.textContent=t('index.aiDiscard');
+        const actions=document.createElement('div');
+        actions.className='button-row';
+        actions.append(create,discard);
+        fields.append(label,actions);
+        form.append(fields);
+        form.addEventListener('input',event=>{
+          if (event.target!==confirmation) confirmation.checked=false;
+        });
+        discard.onclick=()=>{
+          preview.replaceChildren();
+          message.textContent='';
+          generate.disabled=false;
+          generate.focus();
+        };
+        form.onsubmit=async event=>{
+          event.preventDefault();
+          if (!confirmation.checked || fields.disabled) return;
+          message.textContent='';
+          try {
+            const integration=window.SDDP.designFields.read(form);
+            const name=form.elements.name.value, purpose=form.elements.purpose.value;
+            fields.disabled=true;
+            const created=await post('/confirm',{
+              confirmed:true,russian:window.I18N.language==='ru',proposal:{name,purpose,integration},
+            });
+            window.SDDP.setProject(created.projectId,{notify:false});
+            location.assign('/specifications.html?'+new URLSearchParams({
+              projectId:created.projectId,specification:created.specificationId,
+            }));
+          } catch(error) {
+            message.textContent=error.message;
+            fields.disabled=false;
+          }
+        };
+        preview.append(form);
+        message.textContent=t('index.aiReview');
+        form.elements.name.focus();
+      } catch(error) {
+        message.textContent=error.message;
+        generate.disabled=false;
+      }
+    });
+  }
+
   window.SDDP.onContextChange(render);
-  window.SDDP.onReady(render);
+  window.SDDP.onReady(() => {
+    render();
+    bindProjectDesign();
+  });
 })();

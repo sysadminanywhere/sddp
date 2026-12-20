@@ -70,6 +70,11 @@ public class SpecificationController {
     @PostMapping
     @Transactional
     public ResponseEntity<?> create(@PathVariable UUID projectId, @Valid @RequestBody Create input, Principal user) {
+        UUID id=createDraft(projectId,input,user,null);
+        return read(projectId,id,1L);
+    }
+
+    UUID createDraft(UUID projectId,Create input,Principal user,String goal) {
         projects.require(projectId);
         UUID id = UUID.randomUUID();
         String template = Objects.requireNonNullElse(input.template(), "feature-rfc");
@@ -88,11 +93,14 @@ public class SpecificationController {
                 : List.of("Reason","Changes","Impact","Rollback plan");
             default -> throw new IllegalArgumentException("Unknown specification template");
         };
-        var blocks = headings.stream().map(h -> new Block(UUID.randomUUID(), "## " + h + "\n\n")).toList();
+        var blocks = new ArrayList<Block>();
+        for (String heading : headings) {
+            blocks.add(new Block(UUID.randomUUID(),"## "+heading+"\n\n"+(blocks.isEmpty() && goal!=null ? goal : "")));
+        }
         db.update("insert into specifications(id,project_id,title,template_version) values (?,?,?,?)",
             id,projectId,input.title().strip(),template + "@1");
         append(projectId,id,1,new Document(1,blocks,List.of()),user);
-        return read(projectId,id,1L);
+        return id;
     }
 
     @GetMapping("/{id}/revisions")
