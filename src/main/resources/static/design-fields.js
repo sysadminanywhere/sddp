@@ -9,8 +9,14 @@
     ['host','Host','Хост',253],['port','Port','Порт'],['path','Path','Путь',512],
     ['assumptions','Assumptions','Допущения',2000],
   ];
+  const identifiers = [
+    ['sourceServiceId','Source service UUID','UUID сервиса-источника'],
+    ['targetServiceId','Target service UUID','UUID целевого сервиса'],
+    ['targetApiId','Target API UUID','UUID целевого API'],
+    ['connectionId','DEV connection UUID','UUID связи DEV'],
+  ];
 
-  function append(form, design) {
+  function append(form, design, matching=false) {
     for (const [name,en,ru,limit] of fields) {
       const label=document.createElement('label');
       const isSchema=name.endsWith('Schema');
@@ -27,6 +33,25 @@
       label.append(tr(en,ru),field);
       form.append(label);
     }
+    if (matching) {
+      const group=document.createElement('fieldset');
+      const legend=document.createElement('legend');
+      legend.textContent=tr('Existing object identifiers','Идентификаторы существующих объектов');
+      const help=document.createElement('p');
+      help.textContent=tr('Leave an identifier blank to propose an addition.',
+        'Оставьте идентификатор пустым, чтобы предложить добавление.');
+      group.append(legend,help);
+      for (const [name,en,ru] of identifiers) {
+        const label=document.createElement('label');
+        const input=document.createElement('input');
+        input.name=name;
+        input.value=design[name] ?? '';
+        input.pattern='[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}';
+        label.append(tr(en,ru),input);
+        group.append(label);
+      }
+      form.append(group);
+    }
   }
 
   function read(form) {
@@ -35,6 +60,10 @@
     for (const key of ['requestSchema','responseSchema'])
       design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
     design.port=Number(design.port);
+    for (const [key] of identifiers) {
+      const id=data.get(key)?.trim();
+      if (id) design[key]=id;
+    }
     return design;
   }
 

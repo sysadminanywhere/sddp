@@ -1239,6 +1239,63 @@
     $('graph').hidden = true;
   };
 
+  function designMatches(matches, editor) {
+    const kinds={ADD:tr('Addition','Добавление'),UPDATE:tr('Change','Изменение'),
+      REUSE:tr('Reuse','Использование'),CONFLICT:tr('Conflict','Конфликт')};
+    const roles={
+      source:[tr('Source service','Сервис-источник'),'sourceServiceId'],
+      target:[tr('Target service','Целевой сервис'),'targetServiceId'],
+      api:[tr('Target API','Целевой API'),'targetApiId'],
+      connection:[tr('DEV connection','Связь DEV'),'connectionId'],
+    };
+    const reasons={
+      UNKNOWN_ID:tr('This UUID is absent from the current project.','UUID отсутствует в текущем проекте.'),
+      CHOOSE_ID:tr('An object already exists. Confirm its UUID to reuse it.','Объект уже существует. Подтвердите его UUID для использования.'),
+      SAME_SERVICE:tr('Source and target must differ.','Источник и получатель должны различаться.'),
+      SERVICE_CHANGE:tr('The name differs from the catalog.','Имя отличается от указанного в каталоге.'),
+      API_CHANGE:tr('The name, version or schemas differ from the catalog.','Имя, версия или схемы отличаются от указанных в каталоге.'),
+      API_OWNER_OR_PATTERN:tr('The API must be a request/response contract of the target service.','API должен быть контрактом запрос–ответ целевого сервиса.'),
+      CONNECTION_SCOPE:tr('Only REST connections in DEV can be edited here.','Здесь можно изменить только REST-связи в DEV.'),
+      CONNECTION_BINDINGS:tr('The endpoints and target API must match the existing connection.','Конечные точки и целевой API должны совпадать с существующей связью.'),
+      AMBIGUOUS_CONNECTION:tr('Several connections match these settings. Specify a connection UUID.','Этим настройкам соответствуют несколько связей. Укажите UUID связи.'),
+      DRAFT_OPERATION:tr('This Change Set already has a conflicting operation.','В наборе уже есть конфликтующее изменение.'),
+    };
+    const list=document.createElement('ul');
+    for (const match of matches) {
+      const row=document.createElement('li');
+      const [role,idField]=roles[match.object];
+      row.textContent=[kinds[match.kind],role,match.label,match.id,reasons[match.reason]].filter(Boolean).join(' · ');
+      if (match.kind==='UPDATE') {
+        const changes=document.createElement('ul');
+        for (const key of ['host','port','target_endpoint']) {
+          if (match.before[key]===match.after[key]) continue;
+          const item=document.createElement('li');
+          item.textContent=key+' · '+(match.before[key] ?? '—')+' → '+(match.after[key] ?? '—');
+          changes.append(item);
+        }
+        row.append(changes);
+      }
+      if (editor && ['SERVICE_CHANGE','API_CHANGE','CHOOSE_ID'].includes(match.reason)) {
+        const use=document.createElement('button');
+        use.type='button';
+        use.className='secondary';
+        use.textContent=tr('Use existing '+role.toLowerCase(),'Выбрать объект — '+role);
+        use.onclick=()=>{
+          editor.elements[idField].value=match.id;
+          if (match.object==='api' && match.before) {
+            for (const [field,value] of Object.entries(match.before))
+              editor.elements[field].value=field.endsWith('Schema') ? (value ? JSON.stringify(value,null,2) : '') : value;
+          }
+          if (match.reason==='SERVICE_CHANGE') editor.elements[match.object+'Service'].value=match.before.name;
+          editor.dispatchEvent(new Event('input'));
+        };
+        row.append(' ',use);
+      }
+      list.append(row);
+    }
+    return list;
+  }
+
   function devDesignForm(container, route, activeSpec, baseline) {
     const section = document.createElement('details');
     const heading = document.createElement('summary');
@@ -1254,7 +1311,8 @@
     remote.type = 'checkbox';
     const consent = document.createElement('label');
     consent.className = 'inline';
-    consent.append(remote,tr('Allow sending this prompt to the configured remote AI','Разрешить отправку запроса настроенному удалённому ИИ'));
+    consent.append(remote,tr('Allow sending this prompt and project object identifiers and names to remote AI',
+      'Разрешить отправку запроса, идентификаторов и имён объектов проекта удалённому ИИ'));
     const generate = document.createElement('button');
     generate.textContent = tr('Generate design preview','Подготовить предпросмотр');
     form.append(promptLabel,consent,generate);
@@ -1276,7 +1334,10 @@
         if (!current()) return;
         const edit=document.createElement('form');
         edit.className='form';
-        window.SDDP.designFields.append(edit,proposal);
+        window.SDDP.designFields.append(edit,proposal,true);
+        const comparison=document.createElement('div');
+        comparison.setAttribute('aria-live','polite');
+        comparison.dataset.designMatches='';
         const stage=document.createElement('button');
         stage.textContent=tr('Add design to Change Set','Добавить проектирование в набор изменений');
         const discard=document.createElement('button');
@@ -1287,10 +1348,32 @@
         const actions=document.createElement('div');
         actions.className='button-row';
         actions.append(stage,discard);
-        edit.append(actions);
+        edit.append(comparison,actions);
+        let timer, check=0;
+        const refresh=async version=>{
+          if (!current() || !preview.contains(edit) || !edit.checkValidity()) return;
+          try {
+            const design=window.SDDP.designFields.read(edit);
+            const matches=await (await post('/design-match',{revision:activeSpec.version,design})).json();
+            if (version!==check || !current() || !preview.contains(edit)) return;
+            comparison.replaceChildren(designMatches(matches,edit));
+            const changed=matches.some(match=>match.kind==='ADD' || match.kind==='UPDATE');
+            const conflict=matches.some(match=>match.kind==='CONFLICT');
+            stage.disabled=!changed || conflict;
+            status.textContent=changed || conflict ? '' : tr('The design contains no changes.','Предложение не содержит изменений.');
+          } catch(e) { if (version===check && preview.contains(edit)) status.textContent=e.message; }
+        };
+        const schedule=()=>{
+          stage.disabled=true;
+          comparison.replaceChildren();
+          clearTimeout(timer);
+          const version=++check;
+          timer=setTimeout(()=>refresh(version),250);
+        };
+        edit.addEventListener('input',schedule);
         edit.onsubmit=async submit=>{
           submit.preventDefault();
-          if (!current()) return;
+          if (!current() || stage.disabled) return;
           stage.disabled=true;
           try {
             const design=window.SDDP.designFields.read(edit);
@@ -1300,6 +1383,7 @@
           finally { stage.disabled=false; }
         };
         preview.append(edit);
+        schedule();
         status.textContent=tr('Review the proposed services, API and DEV connection before adding them.',
           'Проверьте сервисы, API и связь DEV перед добавлением.');
         edit.elements.sourceService.focus();
@@ -1487,13 +1571,23 @@
         container.append(resolutions,rebase);
       }
       for (const edge of result.proposals) {
-        const proposed = document.createElement('pre');
+        const proposed = document.createElement(edge.matches ? 'section' : 'pre');
         proposed.dataset.changeSummary = '';
         const label = edge.operation === 'REBIND_TARGET'
           ? tr('Proposed version','Предложенная версия')
           : edge.operation;
         const target = edge.targetApi ?? (edge.name ? edge.name+' v'+edge.version : edge.id);
-        proposed.textContent = label+' · '+target+'\n'+JSON.stringify(edge,null,2);
+        if (edge.matches) {
+          const title=document.createElement('h3');
+          title.textContent=tr('Proposed DEV integration','Предложенная связь DEV');
+          const details=document.createElement('details');
+          const summary=document.createElement('summary');
+          summary.textContent=tr('Proposal details','Подробности предложения');
+          const raw=document.createElement('pre');
+          raw.textContent=JSON.stringify(edge.design,null,2);
+          details.append(summary,raw);
+          proposed.append(title,designMatches(edge.matches),details);
+        } else proposed.textContent = label+' · '+target+'\n'+JSON.stringify(edge,null,2);
         container.append(proposed);
         if (!compared) {
           const discard = document.createElement('button');
@@ -1521,7 +1615,7 @@
         const draftNodes=proposals.flatMap(edge=>edge.design ? [
           {id:edge.source,name:edge.design.sourceService,serviceType:'CORE'},
           {id:edge.target,name:edge.design.targetService,serviceType:'CORE'}
-        ] : []);
+        ] : []).filter(node=>!graph.nodes.some(existing=>existing.id===node.id));
         const edges = new Map(graph.edges.map(edge=>[edge.id,edge]));
         proposals.forEach(edge=>edges.set(edge.id,{...edges.get(edge.id),...edge}));
         $('graph').hidden = false;
@@ -1542,7 +1636,8 @@
               .map(n=>({id:n.id,label:(marked.has(n.id) ? '⚠ ' : '')+n.name,kind:n.serviceType.toLowerCase()})),
             edges:[...edges.values()].filter(e=>!relatedOnly.checked || e.operation)
               .map(e=>({id:e.id,source:e.source,target:e.target,
-                label:({ADD_CONNECTION:'+ ',DELETE_CONNECTION:'− ',REBIND_TARGET:'~ ',UPDATE_MAPPING:'~ '}[e.operation] ?? '')+
+                label:(e.design ? (e.design.connectionId ? '~ ' : '+ ')
+                  : ({ADD_CONNECTION:'+ ',DELETE_CONNECTION:'− ',REBIND_TARGET:'~ ',UPDATE_MAPPING:'~ '}[e.operation] ?? ''))+
                   (e.targetApi ?? e.transportType),
                 kind:e.operation==='DELETE_CONNECTION' ? 'error' : e.operation ? 'warn' : ''}))
           }}));

@@ -318,10 +318,29 @@ public class ChangeSetController {
     @PostMapping("/change-sets/{id}/design-preview")
     public DevIntegrationDesigner.Design suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
                                                          @Valid @RequestBody DesignPrompt input) {
-        requireCurrentDesignDraft(projectId,id,input.revision());
-        var proposal=designer.suggest(input.prompt(),input.allowRemote());
+        var model=requireCurrentDesignDraft(projectId,id,input.revision());
+        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model);
         requireCurrentDesignDraft(projectId,id,input.revision());
         return proposal;
+    }
+
+    @PostMapping("/change-sets/{id}/design-match")
+    public List<DevIntegrationDesigner.Match> matchDesign(@PathVariable UUID projectId,@PathVariable UUID id,
+                                                          @Valid @RequestBody DesignDraft input) {
+        var matches=designer.match(requireCurrentDesignDraft(projectId,id,input.revision()),input.design());
+        var operations=db.queryForList("""
+            select object_id,operation from change_operations where project_id=? and change_set_id=?
+            """,projectId,id);
+        return matches.stream().map(match -> {
+            if (match.kind()==DevIntegrationDesigner.MatchKind.CONFLICT) return match;
+            boolean occupied=operations.stream().anyMatch(op ->
+                ("connection".equals(match.object()) && ("ADD_DEV_INTEGRATION".equals(op.get("operation"))
+                    || Objects.equals(match.id(),op.get("object_id"))))
+                || ("api".equals(match.object()) && Objects.equals(match.id(),op.get("object_id"))
+                    && "DELETE_API_VERSION".equals(op.get("operation"))));
+            return occupied ? new DevIntegrationDesigner.Match(match.object(),DevIntegrationDesigner.MatchKind.CONFLICT,
+                match.id(),match.label(),"DRAFT_OPERATION",null,null) : match;
+        }).toList();
     }
 
     @PostMapping("/change-sets/{id}/design")
@@ -335,31 +354,45 @@ public class ChangeSetController {
             where c.project_id=? and c.id=? for update of s
             """,UUID.class,projectId,id);
         requireCurrentDesignDraft(projectId,id,input.revision());
-        storeDesign(projectId,id,UUID.randomUUID(),input.design());
+        var design=input.design();
+        storeDesign(projectId,id,design.connectionId()==null ? UUID.randomUUID() : design.connectionId(),design);
+        checkDeletedApiDependencies(projectId,id,deletedApis(projectId,id));
         return runHealth(projectId,id,"DEV",input.revision());
     }
 
-    private void requireCurrentDesignDraft(UUID projectId,UUID id,long revision) {
+    private JsonNode requireCurrentDesignDraft(UUID projectId,UUID id,long revision) {
         requireChangeSet(projectId,id);
         requireDraft(projectId,id);
-        if (!Boolean.TRUE.equals(db.queryForObject("""
-            select s.version=? and c.spec_version=s.version and b.model=sddp_architecture(c.project_id)
+        var model=db.queryForObject("""
+            select case when s.version=? and c.spec_version=s.version and b.model=sddp_architecture(c.project_id)
+                then b.model::text end
             from change_sets c join specifications s on s.project_id=c.project_id and s.id=c.spec_id
             join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
             where c.project_id=? and c.id=?
-            """,Boolean.class,revision,projectId,id)))
+            """,String.class,revision,projectId,id);
+        if (model==null)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"The RFC or architecture changed. Capture a fresh baseline.");
+        return json.readTree(model);
+    }
+
+    private JsonNode designBaseline(UUID projectId,UUID id) {
+        return json.readTree(db.queryForObject("""
+            select b.model::text from change_sets c join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
+            where c.project_id=? and c.id=?
+            """,String.class,projectId,id));
     }
 
     private void storeDesign(UUID projectId,UUID id,UUID operation,DevIntegrationDesigner.Design design) {
-        var projection=designer.project(projectId,operation,design);
+        var model=designBaseline(projectId,id);
+        var projection=designer.project(projectId,operation,design,model);
         var proposed=(tools.jackson.databind.node.ObjectNode)json.valueToTree(projection.edge());
         proposed.set("design",json.valueToTree(design));
+        proposed.set("matches",json.valueToTree(designer.match(model,design)));
         if (db.update("""
             insert into change_operations(project_id,change_set_id,object_id,environment,operation,payload,proposed)
             values (?,?,?,'DEV','ADD_DEV_INTEGRATION',cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
             """,projectId,id,operation,json.writeValueAsString(design),json.writeValueAsString(proposed))!=1)
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"Remove the previous DEV design before adding another");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The Change Set already has a DEV design or an operation for this connection");
     }
 
     @PostMapping("/change-sets/{id}/ai-operations")
@@ -454,7 +487,7 @@ public class ChangeSetController {
             String data = (String)operation.get("data");
             switch ((String)operation.get("operation")) {
                 case "ADD_DEV_INTEGRATION" -> ids.putAll(designer.apply(projectId,key,
-                    json.readValue(data,DevIntegrationDesigner.Design.class),confirmProtected));
+                    json.readValue(data,DevIntegrationDesigner.Design.class),designBaseline(projectId,id),confirmProtected));
                 case "ADD_API_VERSION" -> {
                     var version = json.readValue(data,Version.class);
                     ids.put(key,catalog.createApiVersion(projectId,version.serviceId(),version.apiId(),version.request()).id());
@@ -687,7 +720,7 @@ public class ChangeSetController {
             )
             union all
             select object_id,environment,proposed->>'sourceApiId',proposed->>'targetApiId'
-            from operations where operation in ('ADD_CONNECTION','REBIND_TARGET')
+            from operations where operation in ('ADD_CONNECTION','REBIND_TARGET','ADD_DEV_INTEGRATION')
             """,projectId,id,projectId);
         for (var edge : consumers) {
             if ((edge.get("source") instanceof String source && deleted.contains(source))
@@ -741,11 +774,11 @@ public class ChangeSetController {
             if (!design.isEmpty()) {
                 var row=design.getFirst();
                 var projection=designer.project(projectId,(UUID)row.get("object_id"),
-                    json.readValue((String)row.get("data"),DevIntegrationDesigner.Design.class));
+                    json.readValue((String)row.get("data"),DevIntegrationDesigner.Design.class),designBaseline(projectId,id));
                 var withEdge=new ArrayList<>(edges);
                 withEdge.add(projection.edge());
                 var apis=drafts(projectId,id);
-                apis.put(projection.apiId(),projection.api());
+                if (projection.api()!=null) apis.put(projection.apiId(),projection.api());
                 return ir.buildProjected(projectId,code,withEdge,apis,removed,projection.nodes().values());
             }
         }

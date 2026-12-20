@@ -13,11 +13,17 @@ const proposal={
 };
 const prompt='Orders must submit charges to Billing';
 let calls=0;
+let matchedProposal;
 const fixture=createServer(async (req,res)=>{
   let raw='';
   for await (const chunk of req) raw+=chunk;
-  assert.equal(JSON.parse(raw).messages[1].content,prompt);
-  const content=++calls===1 ? 'unusable' : JSON.stringify(proposal);
+  const context=JSON.parse(raw).messages[1].content;
+  if (matchedProposal) {
+    assert.ok(context.startsWith(prompt+'\n'));
+    for (const id of [matchedProposal.sourceServiceId,matchedProposal.targetServiceId,
+        matchedProposal.targetApiId,matchedProposal.connectionId]) assert.ok(context.includes(id));
+  } else assert.equal(context,prompt);
+  const content=++calls===1 ? 'unusable' : JSON.stringify(matchedProposal ?? proposal);
   res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content}}]}));
 });
 await new Promise((ok,fail)=>fixture.once('error',fail).listen(Number(process.env.SDDP_TEST_AI_PORT ?? 18752),'127.0.0.1',ok));
@@ -29,10 +35,10 @@ try {
     return (await (await fetch(new URL('/fixture-token?'+query,issuer))).json()).token;
   }
   const admin=await token('design-admin');
-  async function api(route,body,access=admin,expected=200) {
+  async function api(route,body,access=admin,expected=200,headers={}) {
     const response=await fetch(new URL('/api/v1/projects'+route,origin),{
       method:body===undefined?'GET':'POST',
-      headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+      headers:{Authorization:'Bearer '+access,'Content-Type':'application/json',...headers},
       body:body===undefined?undefined:JSON.stringify(body),
     });
     const text=await response.text();
@@ -77,6 +83,7 @@ try {
       await page.getByLabel('Target service',{exact:true}).fill(edited.targetService);
       await page.getByLabel('Host',{exact:true}).fill(edited.host);
       await page.getByLabel('Path',{exact:true}).fill(edited.path);
+      await page.locator('[data-design-matches]').getByText('Addition · Target service · Payments',{exact:true}).waitFor();
       await page.getByRole('button',{name:'Add design to Change Set'}).click();
       await page.locator('[data-change-summary]').filter({hasText:'Payments'}).waitFor();
       [health]=await api(route+'/health/runs');
@@ -110,6 +117,89 @@ try {
   assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[]);
   await api(reviewRoute+'/apply',{},designer);
   assert.equal((await api(base+'/services')).length,2);
+  const [edge]=dev.edges;
+  const prod=await api(base+'/connections',{environment:'PROD',sourceServiceId:edge.source,
+    targetServiceId:edge.target,targetApiId:edge.targetApiId,transportType:'REST',connectionSettings:edge.connectionSettings},
+    admin,201,{'X-SDDP-Confirm-Protected':'true'});
+  const updatedRfc=await api(base+'/specifications',{title:'Adjust DEV charge endpoint'});
+  const updatedSet=await api(base+'/specifications/'+updatedRfc.id+'/change-sets?version=1',{});
+  const updateRoute=base+'/change-sets/'+updatedSet.id;
+  const match=(design,access=designer,expected=200)=>api(updateRoute+'/design-match',{revision:1,design},access,expected);
+  const matched={...edited,sourceServiceId:edge.source,targetServiceId:edge.target,
+    targetApiId:edge.targetApiId,connectionId:edge.id,host:'payments',path:'/capture-v2'};
+  matchedProposal=matched;
+  assert.deepEqual(await api(updateRoute+'/design-preview',promptRequest,designer),matched);
+  assert.deepEqual((await match(matched)).map(item=>item.kind),['REUSE','REUSE','REUSE','UPDATE']);
+  const [, , , change]=await match(matched);
+  assert.equal(change.before.target_endpoint,'/capture');
+  assert.equal(change.after.target_endpoint,'/capture-v2');
+  assert.deepEqual((await match({...matched,sourceService:'Invoicing',sourceServiceId:null,connectionId:null}))
+    .map(item=>item.kind),['ADD','REUSE','REUSE','ADD']);
+  assert.equal((await match({...matched,sourceServiceId:null}))[0].reason,'CHOOSE_ID');
+  assert.equal((await match({...matched,sourceServiceId:randomUUID()}))[0].reason,'UNKNOWN_ID');
+  assert.equal((await match({...matched,targetApiId:null}))[2].reason,'CHOOSE_ID');
+  assert.equal((await match({...matched,requestSchema:{type:'string'}}))[2].reason,'API_CHANGE');
+  assert.equal((await match({...matched,connectionId:prod.id}))[3].reason,'CONNECTION_SCOPE');
+  assert.equal((await match({...matched,connectionId:null,path:'/capture'}))[3].reason,'CHOOSE_ID');
+  await match(matched,reader,403);
+  await api(updateRoute+'/design',{revision:1,design:{...matched,connectionId:prod.id}},designer,409);
+  await api(updateRoute+'/design',{revision:1,design:{...matched,path:'/capture'}},designer,409);
+  assert.deepEqual((await api(updateRoute+'/preview')).proposals,[]);
+  if (process.env.SDDP_TEST_BROWSER==='1') {
+    const {chromium}=createRequire(import.meta.url)('playwright');
+    const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+    try {
+      const page=await browser.newPage({baseURL:origin.origin});
+      page.setDefaultTimeout(12_000);
+      await page.goto('/oauth2/authorization/sddp');
+      await page.goto('/specifications.html?'+new URLSearchParams({projectId:project,specification:updatedRfc.id}));
+      await page.locator('#architecture').click();
+      await page.locator('#compare').click();
+      await page.getByText('Design a DEV integration with AI',{exact:true}).click();
+      await page.getByLabel('Describe the two services and their interaction').fill(prompt);
+      await page.getByRole('button',{name:'Generate design preview'}).click();
+      const results=page.locator('[data-design-matches]');
+      await results.getByText('Change · DEV connection',{exact:false}).waitFor();
+      await results.getByText('target_endpoint · /capture → /capture-v2',{exact:true}).waitFor();
+      await page.getByLabel('Source service UUID',{exact:true}).fill('');
+      await results.getByText('Conflict · Source service',{exact:false}).waitFor();
+      const stage=page.getByRole('button',{name:'Add design to Change Set'});
+      assert.equal(await stage.isDisabled(),true);
+      await results.getByRole('button',{name:'Use existing source service'}).click();
+      await results.getByText('Reuse · Source service',{exact:false}).waitFor();
+      await stage.click();
+      await page.locator('[data-change-summary]').getByText('Change · DEV connection',{exact:false}).waitFor();
+    } finally {
+      await browser.close();
+    }
+  } else {
+    await api(updateRoute+'/design',{revision:1,design:matched},designer);
+  }
+  const [stored]=(await api(updateRoute+'/preview')).proposals;
+  assert.equal(stored.id,edge.id);
+  assert.equal(stored.matches.at(-1).kind,'UPDATE');
+  assert.equal((await api(base+'/topology?environment=DEV')).edges[0].connectionSettings.target_endpoint,'/capture');
+  const updateReview=await api(base+'/rfc-reviews',{specification:updatedRfc.id,revision:1,
+    changeSet:updatedSet.id,environment:'DEV'},admin,201);
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']])
+    await api(base+'/rfc-reviews/'+updateReview.id+'/decisions',{role,accepted:true,reason:'Reviewed'},
+      await token(role,project,permission));
+  await api(base+'/rfc-reviews/'+updateReview.id+'/apply',{},designer);
+  const [appliedEdge]=(await api(base+'/topology?environment=DEV')).edges;
+  assert.equal(appliedEdge.id,edge.id);
+  assert.equal(appliedEdge.connectionSettings.target_endpoint,'/capture-v2');
+  assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
+  assert.equal((await api(base+'/services')).length,2);
+  assert.equal((await api(base+'/apis')).length,1);
+  const ambiguousRfc=await api(base+'/specifications',{title:'Select an existing DEV connection'});
+  const ambiguousSet=await api(base+'/specifications/'+ambiguousRfc.id+'/change-sets?version=1',{});
+  const ambiguousMatch=(set,expected=200)=>api(base+'/change-sets/'+set+'/design-match',
+    {revision:1,design:{...matched,connectionId:null}},designer,expected);
+  await api(base+'/connections',{environment:'DEV',sourceServiceId:edge.source,targetServiceId:edge.target,
+    targetApiId:edge.targetApiId,transportType:'REST',connectionSettings:appliedEdge.connectionSettings},admin,201);
+  await ambiguousMatch(ambiguousSet.id,409);
+  const freshSet=await api(base+'/specifications/'+ambiguousRfc.id+'/change-sets?version=1',{});
+  assert.equal((await ambiguousMatch(freshSet.id)).at(-1).reason,'AMBIGUOUS_CONNECTION');
   console.log('AI DEV design preview, edited draft, permissions, approval and atomic application passed');
 } finally {
   fixture.closeAllConnections();
