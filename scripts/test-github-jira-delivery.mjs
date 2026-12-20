@@ -61,8 +61,8 @@ try {
   const admin=await token('github-jira-owner');
   const path='/api/v1/projects/'+project;
   async function request(route,body,access=admin,expected=200) {
-    const response=await fetch(new URL(path+route,origin),{method:body===undefined?'GET':'POST',
-      headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+    const response=await fetch(new URL(route.startsWith('/api/v1/') ? route : path+route,origin),{method:body===undefined?'GET':'POST',
+      headers:{...(access ? {Authorization:'Bearer '+access} : {}),'Content-Type':'application/json'},
       body:body===undefined?undefined:JSON.stringify(body)});
     assert.equal(response.status,expected,route+' '+await response.clone().text());
     return response;
@@ -95,11 +95,33 @@ try {
   await request(plan+'/build',undefined,admin,409);
   await api(plan+'/confirm',{digest:draft.plan.digest});
   const analyst=await token('ANALYST','approve-analyst');
+  const builder=await token('BUILDER','build');
+  const designer=await token('DESIGNER','design');
   assert.equal((await api(delivery,undefined,analyst)).canBuild,false);
+  assert.equal((await api(delivery,undefined,builder)).canBuild,true);
   await request(plan+'/build',undefined,analyst,403);
+  await request(plan+'/build',undefined,designer,403);
   const build=Buffer.from(await (await request(plan+'/build')).arrayBuffer());
   assert.equal(build.subarray(0,2).toString(),'PK');
-  assert.deepEqual(Buffer.from(await (await request(plan+'/build')).arrayBuffer()),build);
+  assert.deepEqual(Buffer.from(await (await request(plan+'/build',undefined,builder)).arrayBuffer()),build);
+
+  const generate='/api/v1/codegen/generate';
+  const artifact='/api/v1/codegen/artifact';
+  const input={projectId:project,environment:'DEV',packageName:'sddp.fixture',clientName:'BillingClient'};
+  const builderFeatures=await api('/features',undefined,builder);
+  assert.equal(builderFeatures.build,true);
+  assert.equal(builderFeatures.buildPlugins,false);
+  assert.equal((await api('/features',undefined,designer)).build,false);
+  assert.equal((await api('/features')).buildPlugins,true);
+  for (const [endpoint,body] of [[generate,input],[artifact,{...input,version:'1.0.0'}]]) {
+    await request(endpoint,body,null,401);
+    await request(endpoint,body,designer,403);
+    await request(endpoint,{...body,projectId:randomUUID()},builder,403);
+    const allowed=await request(endpoint,body,builder);
+    const administrator=await request(endpoint,body);
+    assert.deepEqual(Buffer.from(await allowed.arrayBuffer()),Buffer.from(await administrator.arrayBuffer()));
+  }
+  await request(generate,{...input,plugin:{language:'JAVA',deliveryType:'DOCKER',executableTarget:'fixture'}},builder,403);
   for (const number of [0,1]) {
     const action=plan+'/actions/'+number+'/run';
     assert.equal((await api(action,{})).actions[number].status,'UNKNOWN');
@@ -114,6 +136,7 @@ try {
   assert.equal(results.actions[1].external_url,target+'/browse/SDDP-42');
   await api('/services',{name:'Moved '+randomUUID(),serviceType:'CORE'},admin,201);
   await request(plan+'/build',undefined,admin,409);
+  await request(plan+'/build',undefined,builder,409);
   console.log('GitHub/Jira contract, exactly-once reconciliation and pinned build passed');
 } finally {
   fixture.closeAllConnections();

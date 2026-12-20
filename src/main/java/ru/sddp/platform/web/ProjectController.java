@@ -43,9 +43,13 @@ public class ProjectController {
     private boolean specificationsEnabled;
 
     @GetMapping("/{projectId}/features")
-    public java.util.Map<String, Boolean> features(@PathVariable UUID projectId) {
+    public java.util.Map<String, Boolean> features(@PathVariable UUID projectId,
+            org.springframework.security.core.Authentication user) {
         projects.require(projectId);
-        return java.util.Map.of("specifications", specificationsEnabled,"reviews",specificationsEnabled && oidcEnabled);
+        var policy = new ru.sddp.platform.config.ProjectAccessPolicy();
+        return java.util.Map.of("specifications", specificationsEnabled,"reviews",specificationsEnabled && oidcEnabled,
+            "build", !oidcEnabled || policy.hasPermission(user,projectId.toString(),"build"),
+            "buildPlugins", !oidcEnabled || policy.isAdministrator(user));
     }
 
     @DeleteMapping("/{projectId}") @ResponseStatus(HttpStatus.NO_CONTENT)

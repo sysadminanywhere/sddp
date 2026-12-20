@@ -168,7 +168,7 @@
         <section class="card">
           <div class="card-head">
             <h2 data-i18n="project.codegenHeading">Code generation</h2>
-            <button id="reloadPlugins" class="secondary" type="button" data-i18n="project.reloadPlugins">Reload plugins</button>
+            <button id="reloadPlugins" class="secondary" type="button" data-i18n="project.reloadPlugins" disabled>Reload plugins</button>
           </div>
           <form id="codegenForm" class="form">
             <div class="form-row">
@@ -183,10 +183,10 @@
             </div>
             <label>
               <span data-i18n="project.executor">Executor</span>
-              <select id="pluginSelect"><option value="" data-i18n="project.builtinGenerator">Built-in REST generator (FreeMarker)</option></select>
+              <select id="pluginSelect" disabled><option value="" data-i18n="project.builtinGenerator">Built-in REST generator (FreeMarker)</option></select>
             </label>
             <p id="pluginHint" class="hint" data-i18n="project.pluginHint">Built-in generator supports only REST, REQUEST_RESPONSE, and security_type=NONE.</p>
-            <div class="button-row"><button type="submit" data-i18n="project.generate">Generate</button></div>
+            <div class="button-row"><button id="generateCode" type="submit" data-i18n="project.generate" disabled>Generate</button></div>
           </form>
           <form id="artifactForm" class="form section-gap" method="post" action="/api/v1/codegen/artifact"
                 aria-labelledby="downloadArtifact" aria-describedby="artifactHint">
@@ -197,7 +197,7 @@
                      pattern="[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}" autocomplete="off" spellcheck="false">
             </label>
             <div class="button-row">
-              <button id="downloadArtifact" type="submit" class="secondary" data-i18n="project.downloadArtifact">Download Maven ZIP</button>
+              <button id="downloadArtifact" type="submit" class="secondary" data-i18n="project.downloadArtifact" disabled>Download Maven ZIP</button>
             </div>
           </form>
         </section>

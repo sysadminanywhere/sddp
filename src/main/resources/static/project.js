@@ -202,8 +202,20 @@
     const specs = byId('specifications');
     specs.hidden = true;
     const selected = state.projectId;
+    byId('generateCode').disabled = true;
+    byId('downloadArtifact').disabled = true;
+    byId('pluginSelect').disabled = true;
+    byId('pluginSelect').value = '';
+    byId('pluginHint').textContent = t('project.pluginHint');
+    byId('reloadPlugins').disabled = true;
     if (selected) api(projectBase() + '/features').then(response => {
-      if (response.specifications && state.projectId === selected) {
+      if (state.projectId !== selected) return;
+      byId('generateCode').disabled = !response.build;
+      byId('downloadArtifact').disabled = !response.build;
+      byId('pluginSelect').disabled = !response.buildPlugins;
+      byId('reloadPlugins').disabled = !response.buildPlugins;
+      if (response.buildPlugins) loadPlugins();
+      if (response.specifications) {
         specs.href = '/specifications.html?projectId=' + encodeURIComponent(selected);
         specs.textContent = window.I18N.language === 'ru' ? 'Спецификации' : 'Specifications';
         specs.hidden = false;
@@ -457,7 +469,7 @@
     });
     byId('codegenForm').addEventListener('submit', async event => {
       event.preventDefault();
-      if (!requireProject()) return;
+      if (byId('generateCode').disabled || !requireProject()) return;
       try {
         status(t('project.generating'));
         const body = codegenRequest();
@@ -480,6 +492,7 @@
       const button = byId('downloadArtifact');
       if (button.disabled || !requireProject() || !byId('codegenForm').reportValidity()) return;
       const body = { ...codegenRequest(), version: byId('artifactVersion').value };
+      const selected = state.projectId;
       const filename = `${body.clientName}-${body.version}.zip`;
       button.disabled = true;
       try {
@@ -489,7 +502,7 @@
       } catch (error) {
         status(error.message, 'error');
       } finally {
-        button.disabled = false;
+        if (state.projectId === selected) button.disabled = false;
       }
     });
     byId('codegenResult').addEventListener('click', event => {
@@ -514,7 +527,6 @@
     byId('graphEditor').href = `/graph.html?projectId=${encodeURIComponent(state.projectId)}`;
     bindEvents();
     resetComparison();
-    loadPlugins();
     loadProjectData();
   });
 })();

@@ -69,6 +69,24 @@ class ProjectAccessPolicyTest {
         assertFalse(policy.hasPermission(token,PROJECT,"approve-analyst"));
     }
 
+    @Test
+    void pinnedBuildRequiresAnExplicitProjectBuildGrantOrAdministrator() {
+        var claim = Jwt.withTokenValue("builder").header("alg","none").claim("sub","builder")
+            .claim("project_permissions",Map.of(PROJECT,List.of("build"))).build();
+        var builder = new JwtAuthenticationToken(claim,List.of());
+        var member = token(List.of(PROJECT),List.of());
+        var admin = token(List.of(),List.of(new SimpleGrantedAuthority("ROLE_SDDP_ADMIN")));
+        String base = "/api/v1/projects/"+PROJECT;
+        String route = base+"/rfc-reviews/review/delivery/plans/plan/build";
+        assertTrue(policy.isAllowed(builder,route));
+        assertTrue(policy.isAllowed(builder,route,"HEAD"));
+        assertTrue(policy.isAllowed(admin,route));
+        assertFalse(policy.isAllowed(member,route));
+        assertFalse(policy.isAllowed(builder,route.replace(PROJECT,"22222222-2222-2222-2222-222222222222")));
+        assertFalse(policy.isAllowed(builder,base+"/rfc-reviews/review/delivery"));
+        assertFalse(policy.isAllowed(builder,base+"/connections","POST"));
+    }
+
     private JwtAuthenticationToken token(List<String> projects, List<SimpleGrantedAuthority> authorities) {
         var jwt = Jwt.withTokenValue("test-token").header("alg", "none")
             .claim("sub", "user").claim("projects", projects)

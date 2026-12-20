@@ -112,7 +112,7 @@ To publish the applied review, configure `SDDP_DELIVERY_PROJECT` with its projec
 
 For GitHub and Jira, set `SDDP_DELIVERY_GIT_PROVIDER=GITHUB` and `SDDP_DELIVERY_ISSUE_PROVIDER=JIRA`. Set `SDDP_DELIVERY_REPO_URL` to the GitHub API URL, `SDDP_DELIVERY_REPOSITORY` to `owner/repository`, and `SDDP_DELIVERY_BRANCH` to the target branch. Set `SDDP_DELIVERY_TRACKER_URL` to the Jira HTTPS URL and `SDDP_DELIVERY_TRACKER_PROJECT` to the Jira project key. Supply credentials through `SDDP_DELIVERY_REPO_TOKEN` and `SDDP_DELIVERY_TRACKER_TOKEN`. Set `SDDP_DELIVERY_JIRA_USER` to the Jira account email when using Basic authentication with an API token.
 
-After confirming the delivery plan, a code generation administrator can use **Download pinned Java build**. The build returns HTTP 409 if the current architecture differs from the applied revision or the pinned generator is unavailable.
+After confirming the delivery plan, a user with the project's `build` permission or an SDDP administrator can use **Download pinned Java build**. The build returns HTTP 409 if the current architecture differs from the applied revision or the pinned generator is unavailable.
 
 With the project `publish` permission, prepare and confirm the delivery plan under **Reviews**. Enter each tracker task on a separate line using `REQ-001 | Task title` to preserve its requirement reference. Run each confirmed action from the plan. **Reconcile** searches for an existing result when the write outcome is uncertain. Inspect the destination if the action stays in `UNKNOWN`.
 
@@ -143,6 +143,8 @@ Export RFC history using `GET /api/v1/projects/{projectId}/specifications/{speci
 For a restore rehearsal, use `pg_dump -Fc` and `pg_restore --exit-on-error` against a separate PostgreSQL database. Start the restored instance with the delivery URLs and tokens unset. Review records, receipts and the delivery queue remain available for inspection.
 
 With OIDC enabled, a JWT can carry a `project_permissions` claim mapping project UUIDs to lists of permissions. Use `read` for project data and exports, `edit` for RFC edits and requirement links, and `design` for topology writes and change sets. When this claim is present, it controls project access. Tokens without it continue to use the existing `projects` claim.
+
+Grant `build` for built-in Java generation, Maven ZIP downloads and pinned RFC builds in that project. Include `read` to open the project and its delivery plan in the browser. SDDP administrators retain build access across projects and can execute registered generator plugins.
 
 For browser sign-in, additionally set `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback URL ending in `/login/oauth2/code/sddp` at the issuer. Include project grants and roles in the ID token for browser users. Session writes require a CSRF token. Browser sign-out clears the local session. Serve production deployments over HTTPS and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.
 

@@ -17,6 +17,10 @@ public class ProjectAccessPolicy {
         String[] parts = requestUri.split("/");
         if (parts.length < 5) return false;
         String resource = parts.length > 5 ? parts[5] : "";
+        if (("GET".equals(method) || "HEAD".equals(method)) && "rfc-reviews".equals(resource)
+                && parts.length==11 && "delivery".equals(parts[7]) && "plans".equals(parts[8])
+                && "build".equals(parts[10]))
+            return hasPermission(authentication,parts[4],"build");
         boolean read = List.of("GET","HEAD","OPTIONS").contains(method)
             || ("POST".equals(method) && parts.length == 6 && List.of("ir","snapshot","mcp").contains(resource))
             || ("POST".equals(method) && "rfc-reviews".equals(resource) && parts.length==8
@@ -35,7 +39,7 @@ public class ProjectAccessPolicy {
 
     public boolean hasPermission(Authentication authentication, String projectId, String permission) {
         if (authentication == null || !authentication.isAuthenticated()) return false;
-        if (authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_SDDP_ADMIN"))) return true;
+        if (isAdministrator(authentication)) return true;
         if (projectId == null) return false;
         Map<String,Object> claims;
         if (authentication instanceof JwtAuthenticationToken token) claims = token.getToken().getClaims();
@@ -62,5 +66,10 @@ public class ProjectAccessPolicy {
 
     public boolean isAllowedForProject(Authentication authentication, String projectId) {
         return hasPermission(authentication,projectId,"design");
+    }
+
+    public boolean isAdministrator(Authentication authentication) {
+        return authentication != null && authentication.isAuthenticated()
+            && authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_SDDP_ADMIN"));
     }
 }
