@@ -400,6 +400,10 @@ The optional Caddy gateway below applies HTTP Basic authentication to every rout
 
 In OIDC mode, JWTs carrying `SDDP_ADMIN` in the `roles` claim can list, create, and import projects, generate code, execute registered plugins, and read metrics. For other tokens, SDDP checks `project_permissions` when present and falls back to the legacy `projects` claim for project read, edit and design access. The explicit `build` permission grants built-in Java generation and Maven ZIP downloads for the request's `projectId`, plus pinned RFC builds in that project. Bearer-token mode is stateless and should be served over TLS.
 
+Bearer requests use local JWT validation. Project grant changes take effect when the client obtains a token with updated claims. In a separate Keycloak 26.4.7 test, a new token received HTTP 403 after removing the project grant. Keycloak introspection reported the revoked original token as inactive, while SDDP still accepted that unexpired JWT. Browser sessions can be revoked separately from SDDP.
+
+To reproduce, use a disposable loopback Keycloak with a bootstrap service account named `sddp-bootstrap` and a disposable SDDP database. Set `SDDP_TEST_KEYCLOAK_ORIGIN`, `SDDP_TEST_KEYCLOAK_ADMIN_SECRET`, `SDDP_TEST_KEYCLOAK_CLIENT_SECRET`, and `SDDP_TEST_OIDC_PROJECT` to an existing test project UUID. Run `node scripts/test-keycloak-oidc.mjs prepare` to create the `sddp-acceptance` realm. Start SDDP with OIDC enabled and that realm as its issuer. Set the loopback `SDDP_TEST_ORIGIN` for SDDP and run the script again without `prepare`. The script changes the test client's grant and revokes its original token.
+
 For a team, prefer an identity-aware gateway backed by an organization's OIDC provider with MFA. The gateway must authenticate every route, remove user-supplied identity headers, authorize requests based on trusted identity and groups, protect state-changing requests against CSRF, and record actor, request, outcome and timestamp without logging credentials or payloads. Use project-aware authorization for project isolation. The included Basic Auth gateway uses one shared account.
 
 ---
