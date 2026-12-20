@@ -2,15 +2,33 @@ import assert from 'node:assert/strict';
 import https from 'node:https';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 
+const githubOnly=process.argv[2]==='github';
+const live=process.argv[2]==='live' || githubOnly;
+assert.ok(process.argv.length===2 || (process.argv.length===3 && live));
 const origin=new URL(process.env.SDDP_TEST_ORIGIN);
 assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
 const project=process.env.SDDP_TEST_DELIVERY_PROJECT;
 assert.match(project,/^[a-f0-9-]{36}$/);
 const target='https://127.0.0.1:18781';
+const repository=live ? process.env.SDDP_DELIVERY_REPOSITORY : 'fixture/billing';
+const branch=live ? process.env.SDDP_DELIVERY_BRANCH : 'main';
+const jiraProject=live ? process.env.SDDP_DELIVERY_TRACKER_PROJECT : 'SDDP';
+const jiraOrigin=live ? new URL(process.env.SDDP_DELIVERY_TRACKER_URL).origin : target;
+if (live) {
+  assert.equal(process.env.SDDP_DELIVERY_REPO_URL,'https://api.github.com');
+  assert.equal(process.env.SDDP_DELIVERY_TRACKER_URL?.replace(/\/+$/,''),jiraOrigin);
+  assert.ok(jiraOrigin.startsWith('https://'));
+  assert.match(repository,/^[\w.-]+\/[\w.-]+$/);
+  assert.ok(branch?.trim());
+  assert.match(jiraProject,/^[A-Z][A-Z0-9]{1,39}$/);
+  assert.ok(process.env.SDDP_DELIVERY_REPO_TOKEN && (githubOnly || process.env.SDDP_DELIVERY_TRACKER_TOKEN),
+    'Configure the acceptance credentials in the environment');
+}
 const baseSha='a'.repeat(40),treeSha='b'.repeat(40),headSha='c'.repeat(40);
 let ref,commit,pull,issue,tree,prWrites=0,issueWrites=0;
-const fixture=https.createServer({pfx:readFileSync(process.env.SDDP_TEST_TLS_PFX),passphrase:'changeit'},async(req,res)=>{
+const fixture=live ? null : https.createServer({pfx:readFileSync(process.env.SDDP_TEST_TLS_PFX),passphrase:'changeit'},async(req,res)=>{
   const url=new URL(req.url,target);
   const path=decodeURIComponent(url.pathname);
   const prefix='/repos/fixture/billing';
@@ -50,7 +68,7 @@ const fixture=https.createServer({pfx:readFileSync(process.env.SDDP_TEST_TLS_PFX
   }
   return send({},404);
 });
-await new Promise((ok,fail)=>fixture.once('error',fail).listen(18781,'127.0.0.1',ok));
+if (fixture) await new Promise((ok,fail)=>fixture.once('error',fail).listen(18781,'127.0.0.1',ok));
 const issuer=new URL(process.env.SDDP_TEST_IDP_ISSUER ?? 'http://127.0.0.1:18745');
 async function token(subject,role) {
   const query=new URLSearchParams({subject});
@@ -72,7 +90,8 @@ try {
   const targetService=await api('/services',{name:'Billing '+randomUUID(),serviceType:'CORE'},admin,201);
   const contract=await api('/services/'+targetService.id+'/apis',{name:'pay',version:'1',pattern:'REQUEST_RESPONSE',
     requestSchema:{type:'object',properties:{}}},admin,201);
-  const rfc=await api('/specifications',{title:'GitHub and Jira '+randomUUID()});
+  const marker=randomUUID();
+  const rfc=await api('/specifications',{title:'GitHub and Jira acceptance '+marker});
   const set=await api('/specifications/'+rfc.id+'/change-sets?version=1',{});
   await api('/change-sets/'+set.id+'/operations',{connectionId:randomUUID(),connection:{environment:'DEV',
     sourceServiceId:source.id,targetServiceId:targetService.id,targetApiId:contract.id,transportType:'REST',
@@ -86,14 +105,22 @@ try {
   const before=await api(delivery);
   assert.equal(before.gitProvider,'GITHUB');
   assert.equal(before.canBuild,true);
-  const draft=await api(delivery+'/plans',{publishGitLab:true,tasks:[{summary:'Implement payment'}]});
+  const summary=live ? 'SDDP delivery acceptance '+marker : 'Implement payment';
+  const draft=await api(delivery+'/plans',{publishGitLab:true,tasks:githubOnly ? [] : [{summary}]});
   const plan=delivery+'/plans/'+draft.plan.id;
   assert.equal(draft.plan.payload.destination.gitProvider,'GITHUB');
   assert.equal(draft.plan.payload.destination.issueProvider,'JIRA');
-  assert.equal(draft.plan.payload.destination.baseSha,baseSha);
+  assert.equal(draft.plan.payload.destination.gitlab,live ? 'https://api.github.com' : target);
+  assert.equal(draft.plan.payload.destination.repository,repository);
+  assert.equal(draft.plan.payload.destination.branch,branch);
+  assert.equal(draft.plan.payload.destination.youtrack,jiraOrigin);
+  assert.equal(draft.plan.payload.destination.issueProject,jiraProject);
+  if (live) assert.match(draft.plan.payload.destination.baseSha,/^[0-9a-f]{40}$/);
+  else assert.equal(draft.plan.payload.destination.baseSha,baseSha);
   assert.match(draft.plan.payload.build.generator,/^[0-9a-f]{64}$/);
   await request(plan+'/build',undefined,admin,409);
   await api(plan+'/confirm',{digest:draft.plan.digest});
+  if (live) console.log(JSON.stringify({acceptance:marker,project,review:review.id,plan:draft.plan.id,repository,branch,jiraProject}));
   const analyst=await token('ANALYST','approve-analyst');
   const builder=await token('BUILDER','build');
   const designer=await token('DESIGNER','design');
@@ -122,23 +149,71 @@ try {
     assert.deepEqual(Buffer.from(await allowed.arrayBuffer()),Buffer.from(await administrator.arrayBuffer()));
   }
   await request(generate,{...input,plugin:{language:'JAVA',deliveryType:'DOCKER',executableTarget:'fixture'}},builder,403);
-  for (const number of [0,1]) {
+  for (const number of githubOnly ? [0] : [0,1]) {
     const action=plan+'/actions/'+number+'/run';
-    assert.equal((await api(action,{})).actions[number].status,'UNKNOWN');
-    assert.equal((await api(action,{})).actions[number].status,'SUCCEEDED');
-    await api(action,{});
+    let result=(await api(action,{})).actions[number];
+    if (live) {
+      for (let attempt=0; result.status==='UNKNOWN' && attempt<6; attempt++) {
+        await delay(5000);
+        result=(await api(action,{})).actions[number];
+      }
+    } else {
+      assert.equal(result.status,'UNKNOWN');
+      result=(await api(action,{})).actions[number];
+    }
+    assert.equal(result.status,'SUCCEEDED',result.diagnostic);
+    if (live) console.log(JSON.stringify({action:result.kind,url:result.external_url,attempts:result.attempts}));
+    const repeated=(await api(action,{})).actions[number];
+    assert.equal(repeated.external_url,result.external_url);
+    assert.equal(repeated.attempts,result.attempts);
   }
-  assert.equal(prWrites,1);
-  assert.equal(issueWrites,1);
-  assert.ok(tree.tree.some(file=>file.path.endsWith('.md')));
   const results=await api(delivery);
-  assert.equal(results.actions[0].external_url,target+'/fixture/billing/pull/42');
-  assert.equal(results.actions[1].external_url,target+'/browse/SDDP-42');
+  assert.equal(results.actions.length,githubOnly ? 1 : 2);
+  if (live) {
+    const prUrl=new URL(results.actions[0].external_url);
+    assert.equal(prUrl.origin,'https://github.com');
+    const [owner,repo,pullPath,pullNumber]=prUrl.pathname.slice(1).split('/');
+    assert.equal(owner+'/'+repo,repository);
+    assert.equal(pullPath,'pull');
+    assert.match(pullNumber,/^\d+$/);
+    const prResponse=await fetch('https://api.github.com/repos/'+repository+'/pulls/'+pullNumber,{
+      headers:{Authorization:'Bearer '+process.env.SDDP_DELIVERY_REPO_TOKEN},redirect:'error',
+    });
+    assert.equal(prResponse.status,200,'Read back the GitHub pull request');
+    const remotePr=await prResponse.json();
+    assert.equal(remotePr.base.ref,branch);
+    assert.equal(remotePr.head.sha,results.actions[0].source_sha);
+    if (!githubOnly) {
+      const issueUrl=new URL(results.actions[1].external_url);
+      assert.equal(issueUrl.origin,jiraOrigin);
+      const [browse,issueKey]=issueUrl.pathname.slice(1).split('/');
+      assert.equal(browse,'browse');
+      assert.match(issueKey,new RegExp('^'+jiraProject+'-\\d+$'));
+      const jiraUser=process.env.SDDP_DELIVERY_JIRA_USER;
+      const jiraToken=process.env.SDDP_DELIVERY_TRACKER_TOKEN;
+      const auth=jiraUser ? 'Basic '+Buffer.from(jiraUser+':'+jiraToken).toString('base64') : 'Bearer '+jiraToken;
+      const issueResponse=await fetch(jiraOrigin+'/rest/api/3/issue/'+issueKey+'?fields=summary,project',{
+        headers:{Authorization:auth},redirect:'error',
+      });
+      assert.equal(issueResponse.status,200,'Read back the Jira issue');
+      const remoteIssue=await issueResponse.json();
+      assert.equal(remoteIssue.fields.project.key,jiraProject);
+      assert.equal(remoteIssue.fields.summary,summary);
+    }
+  } else {
+    assert.equal(prWrites,1);
+    assert.equal(issueWrites,1);
+    assert.ok(tree.tree.some(file=>file.path.endsWith('.md')));
+    assert.equal(results.actions[0].external_url,target+'/fixture/billing/pull/42');
+    assert.equal(results.actions[1].external_url,target+'/browse/SDDP-42');
+  }
   await api('/services',{name:'Moved '+randomUUID(),serviceType:'CORE'},admin,201);
   await request(plan+'/build',undefined,admin,409);
   await request(plan+'/build',undefined,builder,409);
-  console.log('GitHub/Jira contract, exactly-once reconciliation and pinned build passed');
+  console.log(live ? (githubOnly ? 'GitHub live delivery, read-back and idempotent retry passed'
+    : 'GitHub/Jira live delivery, read-back and idempotent retry passed')
+    : 'GitHub/Jira contract, exactly-once reconciliation and pinned build passed');
 } finally {
-  fixture.closeAllConnections();
-  fixture.close();
+  fixture?.closeAllConnections();
+  fixture?.close();
 }
