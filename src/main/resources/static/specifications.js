@@ -1239,6 +1239,103 @@
     $('graph').hidden = true;
   };
 
+  function devDesignForm(container, route, activeSpec, baseline) {
+    const section = document.createElement('details');
+    const heading = document.createElement('summary');
+    heading.textContent = tr('Design a DEV integration with AI','Спроектировать интеграцию DEV с ИИ');
+    const form = document.createElement('form');
+    form.className = 'form';
+    const prompt = document.createElement('textarea');
+    prompt.required = true;
+    prompt.maxLength = 4000;
+    const promptLabel = document.createElement('label');
+    promptLabel.append(tr('Describe the two services and their interaction','Опишите два сервиса и их взаимодействие'),prompt);
+    const remote = document.createElement('input');
+    remote.type = 'checkbox';
+    const consent = document.createElement('label');
+    consent.className = 'inline';
+    consent.append(remote,tr('Allow sending this prompt to the configured remote AI','Разрешить отправку запроса настроенному удалённому ИИ'));
+    const generate = document.createElement('button');
+    generate.textContent = tr('Generate design preview','Подготовить предпросмотр');
+    form.append(promptLabel,consent,generate);
+    const preview = document.createElement('div');
+    const status = document.createElement('p');
+    status.setAttribute('role','status');
+    const current = () => spec===activeSpec && $('baselines').value===baseline
+      && !dirty && !saving && !loading && container.contains(section);
+    const post = (path, body) => request(route+path,{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!current()) return;
+      generate.disabled=true;
+      preview.replaceChildren();
+      try {
+        const proposal=await (await post('/design-preview',{revision:activeSpec.version,
+          prompt:prompt.value,allowRemote:remote.checked})).json();
+        if (!current()) return;
+        const edit=document.createElement('form');
+        edit.className='form';
+        const fields=[
+          ['sourceService','Source service','Сервис-источник'],
+          ['targetService','Target service','Целевой сервис'],
+          ['apiName','API name','Имя API'],['apiVersion','API version','Версия API'],
+          ['requestSchema','Request schema (JSON)','Схема запроса (JSON)'],
+          ['responseSchema','Response schema (JSON)','Схема ответа (JSON)'],
+          ['host','Host','Хост'],['port','Port','Порт'],['path','Path','Путь'],
+          ['assumptions','Assumptions','Допущения']
+        ];
+        for (const [name,en,ru] of fields) {
+          const label=document.createElement('label');
+          const jsonField=name.endsWith('Schema');
+          const input=document.createElement(jsonField || name==='assumptions' ? 'textarea' : 'input');
+          input.name=name;
+          input.required=!['responseSchema','assumptions'].includes(name);
+          if (name==='port') {
+            input.type='number';
+            input.min='1';
+            input.max='65535';
+          }
+          input.value=jsonField ? (proposal[name] ? JSON.stringify(proposal[name],null,2) : '') : (proposal[name] ?? '');
+          label.append(tr(en,ru),input);
+          edit.append(label);
+        }
+        const stage=document.createElement('button');
+        stage.textContent=tr('Add design to Change Set','Добавить проектирование в набор изменений');
+        const discard=document.createElement('button');
+        discard.type='button';
+        discard.className='secondary';
+        discard.textContent=tr('Discard design preview','Отменить предпросмотр');
+        discard.onclick=()=>{ preview.replaceChildren(); generate.focus(); };
+        const actions=document.createElement('div');
+        actions.className='button-row';
+        actions.append(stage,discard);
+        edit.append(actions);
+        edit.onsubmit=async submit=>{
+          submit.preventDefault();
+          if (!current()) return;
+          stage.disabled=true;
+          try {
+            const design=Object.fromEntries(new FormData(edit));
+            for (const key of ['requestSchema','responseSchema'])
+              design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
+            design.port=Number(design.port);
+            await post('/design',{revision:activeSpec.version,design});
+            if (current()) $('compare').click();
+          } catch(e) { status.textContent=e.message; }
+          finally { stage.disabled=false; }
+        };
+        preview.append(edit);
+        status.textContent=tr('Review the proposed services, API and DEV connection before adding them.',
+          'Проверьте сервисы, API и связь DEV перед добавлением.');
+        edit.elements.sourceService.focus();
+      } catch(e) { status.textContent=e.message; }
+      finally { generate.disabled=false; }
+    };
+    section.append(heading,form,preview,status);
+    container.append(section);
+  }
+
   function draftForms(container, route, graph, apis, proposals, environment) {
     const option = (value,label) => ({value,label});
     const nodeOptions = graph.nodes.map(node=>option(node.id,node.name));
@@ -1447,6 +1544,10 @@
         if (id !== $('baselines').value) return;
         const route = projectBase()+'/change-sets/'+id;
         const proposals = result.proposals.filter(p=>p.environment===env);
+        const draftNodes=proposals.flatMap(edge=>edge.design ? [
+          {id:edge.source,name:edge.design.sourceService,serviceType:'CORE'},
+          {id:edge.target,name:edge.design.targetService,serviceType:'CORE'}
+        ] : []);
         const edges = new Map(graph.edges.map(edge=>[edge.id,edge]));
         proposals.forEach(edge=>edges.set(edge.id,{...edges.get(edge.id),...edge}));
         $('graph').hidden = false;
@@ -1463,7 +1564,7 @@
             ...result.proposals.filter(p=>p.operation==='ADD_API_VERSION').map(p=>p.serviceId)
           ]);
           window.dispatchEvent(new CustomEvent('sddp:graph-data',{detail:{
-            nodes:graph.nodes.filter(n=>!relatedOnly.checked || related.has(n.id))
+            nodes:[...graph.nodes,...draftNodes].filter(n=>!relatedOnly.checked || related.has(n.id))
               .map(n=>({id:n.id,label:(marked.has(n.id) ? '⚠ ' : '')+n.name,kind:n.serviceType.toLowerCase()})),
             edges:[...edges.values()].filter(e=>!relatedOnly.checked || e.operation)
               .map(e=>({id:e.id,source:e.source,target:e.target,
@@ -1602,6 +1703,12 @@
         };
         container.append(checks);
         if (!compared) {
+        if (env==='DEV' && !result.proposals.some(p=>p.operation==='ADD_DEV_INTEGRATION')) {
+          window.SDDP.api(projectBase()+'/features').then(features=>{
+            if (features.design && spec===activeSpec && $('baselines').value===id && container.contains(checks))
+              devDesignForm(container,route,activeSpec,id);
+          }).catch(()=>{});
+        }
         architectureBlockForm(container,id,graph,apis);
         draftForms(container,route,graph,apis,result.proposals,env);
         for (const edge of graph.edges) {

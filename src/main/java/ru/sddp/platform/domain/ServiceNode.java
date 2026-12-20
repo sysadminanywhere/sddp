@@ -25,6 +25,12 @@ public class ServiceNode {
         this.description = description;
     }
 
+    public static ServiceNode draft(UUID id, Project project, String name, ServiceType serviceType) {
+        var node = new ServiceNode(project, name, serviceType, null);
+        node.id = id;
+        return node;
+    }
+
     public UUID getId() { return id; }
     public Project getProject() { return project; }
     public String getName() { return name; }

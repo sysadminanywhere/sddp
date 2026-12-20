@@ -42,10 +42,17 @@ public class IntermediateRepresentationBuilder {
     @Transactional(readOnly = true)
     public ApiModels.IrManifest buildProjected(UUID projectId, String environment, List<ApiModels.Edge> proposals,
                                                Map<UUID,ServiceApi> draftApis, Set<UUID> removed) {
+        return buildProjected(projectId, environment, proposals, draftApis, removed, List.of());
+    }
+
+    @Transactional(readOnly = true)
+    public ApiModels.IrManifest buildProjected(UUID projectId, String environment, List<ApiModels.Edge> proposals,
+            Map<UUID,ServiceApi> draftApis, Set<UUID> removed, Collection<ru.sddp.platform.domain.ServiceNode> draftNodes) {
         var project = projectService.require(projectId);
         String requested = environment == null || environment.isBlank() ? environments.defaultCode(projectId) : environment;
         String code = environments.require(projectId, requested).getCode();
-        var allNodes = nodes.findByProjectIdOrderByNameAsc(projectId);
+        var allNodes = new ArrayList<>(nodes.findByProjectIdOrderByNameAsc(projectId));
+        allNodes.addAll(draftNodes);
         var names = allNodes.stream().collect(Collectors.toMap(n -> n.getId(), n -> n.getName()));
         var view = topologyView(projectId,code,proposals,draftApis,removed);
         var outgoing = new HashMap<UUID,List<ApiModels.IrConnection>>();

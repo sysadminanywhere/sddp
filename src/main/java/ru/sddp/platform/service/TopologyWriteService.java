@@ -47,9 +47,15 @@ public class TopologyWriteService {
     @Transactional(readOnly=true)
     public ApiModels.Edge previewConnection(UUID projectId, UUID localId, TopologyRequests.CreateConnectionRequest request,
                                              java.util.Map<UUID,ServiceApi> drafts) {
+        return previewConnection(projectId, localId, request, drafts, java.util.Map.of());
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewConnection(UUID projectId, UUID localId, TopologyRequests.CreateConnectionRequest request,
+                                             java.util.Map<UUID,ServiceApi> drafts, java.util.Map<UUID,ServiceNode> nodes) {
         var project = projects.require(projectId);
         String env = environments.require(projectId, request.environment()).getCode();
-        var c = planConnection(project, env, request, drafts);
+        var c = planConnection(project, env, request, drafts, nodes);
         return new ApiModels.Edge(localId, request.sourceServiceId(), request.targetServiceId(),
             request.sourceApiId(), request.targetApiId(), apiLabel(c.getSourceApi()), apiLabel(c.getTargetApi()),
             c.getTransportType(), c.getConnectionSettings(), c.getMappingRules());
@@ -57,10 +63,18 @@ public class TopologyWriteService {
 
     private TopologyConnection planConnection(Project project, String environment,
             TopologyRequests.CreateConnectionRequest request, java.util.Map<UUID,ServiceApi> drafts) {
+        return planConnection(project, environment, request, drafts, java.util.Map.of());
+    }
+
+    private TopologyConnection planConnection(Project project, String environment,
+            TopologyRequests.CreateConnectionRequest request, java.util.Map<UUID,ServiceApi> drafts,
+            java.util.Map<UUID,ServiceNode> nodes) {
         UUID projectId = project.getId();
         validateTransport(environment, request.transportType(), request.connectionSettings(), request.mappingRules());
-        ServiceNode source = catalog.requireService(projectId, request.sourceServiceId());
-        ServiceNode target = catalog.requireService(projectId, request.targetServiceId());
+        ServiceNode source = nodes.get(request.sourceServiceId());
+        if (source == null) source = catalog.requireService(projectId, request.sourceServiceId());
+        ServiceNode target = nodes.get(request.targetServiceId());
+        if (target == null) target = catalog.requireService(projectId, request.targetServiceId());
         if (source.getId().equals(target.getId())) throw new IllegalArgumentException("Source and target service must differ");
         ServiceApi sourceApi = request.sourceApiId() == null ? null : plannedApi(request.sourceApiId(), source.getId(), "Source", drafts);
         ServiceApi targetApi = plannedApi(request.targetApiId(), target.getId(), "Target", drafts);

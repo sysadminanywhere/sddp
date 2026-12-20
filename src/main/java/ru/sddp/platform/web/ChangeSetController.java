@@ -8,6 +8,7 @@ import ru.sddp.platform.api.TopologyRequests;
 import ru.sddp.platform.service.TopologyWriteService;
 import ru.sddp.platform.service.ServiceCatalogService;
 import ru.sddp.platform.service.EnvironmentService;
+import ru.sddp.platform.service.DevIntegrationDesigner;
 import ru.sddp.platform.domain.ServiceApi;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -32,6 +33,7 @@ public class ChangeSetController {
     private final EnvironmentService environments;
     private final ru.sddp.platform.service.ArchitectureImpact architectureImpact;
     private final ru.sddp.platform.service.IntermediateRepresentationBuilder ir;
+    private final DevIntegrationDesigner designer;
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager persistence;
     @org.springframework.beans.factory.annotation.Value("${sddp.architecture.trial-project:}")
@@ -42,7 +44,8 @@ public class ChangeSetController {
     public ChangeSetController(JdbcTemplate db, ObjectMapper json, TopologyWriteService topology,
                                ServiceCatalogService catalog, EnvironmentService environments,
                                ru.sddp.platform.service.IntermediateRepresentationBuilder ir,
-                               ru.sddp.platform.service.ArchitectureImpact architectureImpact) {
+                               ru.sddp.platform.service.ArchitectureImpact architectureImpact,
+                               DevIntegrationDesigner designer) {
         this.architectureImpact = architectureImpact;
         this.ir = ir;
         this.catalog = catalog;
@@ -50,6 +53,7 @@ public class ChangeSetController {
         this.topology = topology;
         this.db = db;
         this.json = json;
+        this.designer = designer;
     }
 
     @ExceptionHandler(ResponseStatusException.class)
@@ -257,6 +261,10 @@ public class ChangeSetController {
         for (var operation : operations) {
             UUID key = (UUID)operation.get("object_id");
             String data = (String)operation.get("data");
+            if ("ADD_DEV_INTEGRATION".equals(operation.get("operation"))) {
+                storeDesign(projectId,newId,key,json.readValue(data,DevIntegrationDesigner.Design.class));
+                continue;
+            }
             var next = switch ((String)operation.get("operation")) {
                 case "ADD_API_VERSION" -> new Operation(key,null,null,null,json.readValue(data,Version.class));
                 case "ADD_CONNECTION" -> new Operation(key,null,json.readValue(data,TopologyRequests.CreateConnectionRequest.class),null,null);
@@ -299,6 +307,60 @@ public class ChangeSetController {
                                @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=50) String environment,
                                @jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=20)
                                List<@NotNull @Valid Operation> operations) {}
+
+    public record DesignPrompt(@jakarta.validation.constraints.Min(1) long revision,
+                               @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=4000)
+                               String prompt, boolean allowRemote) {}
+
+    public record DesignDraft(@jakarta.validation.constraints.Min(1) long revision,
+                              @NotNull @Valid DevIntegrationDesigner.Design design) {}
+
+    @PostMapping("/change-sets/{id}/design-preview")
+    public DevIntegrationDesigner.Design suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
+                                                         @Valid @RequestBody DesignPrompt input) {
+        requireCurrentDesignDraft(projectId,id,input.revision());
+        var proposal=designer.suggest(input.prompt(),input.allowRemote());
+        requireCurrentDesignDraft(projectId,id,input.revision());
+        return proposal;
+    }
+
+    @PostMapping("/change-sets/{id}/design")
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Health stageDesign(@PathVariable UUID projectId,@PathVariable UUID id,
+                              @Valid @RequestBody DesignDraft input) {
+        db.queryForList("select id from projects where id=? for update",UUID.class,projectId);
+        lock(projectId,id);
+        db.queryForList("""
+            select s.id from specifications s join change_sets c on c.project_id=s.project_id and c.spec_id=s.id
+            where c.project_id=? and c.id=? for update of s
+            """,UUID.class,projectId,id);
+        requireCurrentDesignDraft(projectId,id,input.revision());
+        storeDesign(projectId,id,UUID.randomUUID(),input.design());
+        return runHealth(projectId,id,"DEV",input.revision());
+    }
+
+    private void requireCurrentDesignDraft(UUID projectId,UUID id,long revision) {
+        requireChangeSet(projectId,id);
+        requireDraft(projectId,id);
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+            select s.version=? and c.spec_version=s.version and b.model=sddp_architecture(c.project_id)
+            from change_sets c join specifications s on s.project_id=c.project_id and s.id=c.spec_id
+            join architecture_revisions b on b.project_id=c.project_id and b.id=c.base_id
+            where c.project_id=? and c.id=?
+            """,Boolean.class,revision,projectId,id)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The RFC or architecture changed. Capture a fresh baseline.");
+    }
+
+    private void storeDesign(UUID projectId,UUID id,UUID operation,DevIntegrationDesigner.Design design) {
+        var projection=designer.project(projectId,operation,design);
+        var proposed=(tools.jackson.databind.node.ObjectNode)json.valueToTree(projection.edge());
+        proposed.set("design",json.valueToTree(design));
+        if (db.update("""
+            insert into change_operations(project_id,change_set_id,object_id,environment,operation,payload,proposed)
+            values (?,?,?,'DEV','ADD_DEV_INTEGRATION',cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
+            """,projectId,id,operation,json.writeValueAsString(design),json.writeValueAsString(proposed))!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Remove the previous DEV design before adding another");
+    }
 
     @PostMapping("/change-sets/{id}/ai-operations")
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -391,6 +453,8 @@ public class ChangeSetController {
             UUID key = (UUID)operation.get("object_id");
             String data = (String)operation.get("data");
             switch ((String)operation.get("operation")) {
+                case "ADD_DEV_INTEGRATION" -> ids.putAll(designer.apply(projectId,key,
+                    json.readValue(data,DevIntegrationDesigner.Design.class),confirmProtected));
                 case "ADD_API_VERSION" -> {
                     var version = json.readValue(data,Version.class);
                     ids.put(key,catalog.createApiVersion(projectId,version.serviceId(),version.apiId(),version.request()).id());
@@ -515,7 +579,8 @@ public class ChangeSetController {
 
     private JsonNode comparableIr(ru.sddp.platform.api.ApiModels.IrManifest manifest) {
         var result = json.createArrayNode();
-        for (var service : manifest.services()) {
+        for (var service : manifest.services().stream()
+                .sorted(Comparator.comparing(ru.sddp.platform.api.ApiModels.IrService::service_name)).toList()) {
             var entry = result.addObject().put("service",service.service_name()).put("external",service.is_external());
             var connections = entry.putArray("connections");
             service.outbound_connections().stream().map(connection -> (JsonNode)json.valueToTree(connection))
@@ -660,7 +725,7 @@ public class ChangeSetController {
         checkDeletedApiDependencies(projectId,id,deletedApis(projectId,id));
         var edges = db.queryForList("""
             select proposed::text from change_operations where project_id=? and change_set_id=? and environment=?
-            and operation<>'DELETE_CONNECTION'
+            and operation not in ('DELETE_CONNECTION','ADD_DEV_INTEGRATION')
             order by object_id
             """,String.class,projectId,id,code).stream()
             .map(value -> json.readValue(value,ru.sddp.platform.api.ApiModels.Edge.class)).toList();
@@ -668,6 +733,22 @@ public class ChangeSetController {
             select object_id from change_operations where project_id=? and change_set_id=? and environment=?
                 and operation='DELETE_CONNECTION'
             """,UUID.class,projectId,id,code));
+        if ("DEV".equals(code)) {
+            var design=db.queryForList("""
+                select object_id,payload::text as data from change_operations
+                where project_id=? and change_set_id=? and operation='ADD_DEV_INTEGRATION'
+                """,projectId,id);
+            if (!design.isEmpty()) {
+                var row=design.getFirst();
+                var projection=designer.project(projectId,(UUID)row.get("object_id"),
+                    json.readValue((String)row.get("data"),DevIntegrationDesigner.Design.class));
+                var withEdge=new ArrayList<>(edges);
+                withEdge.add(projection.edge());
+                var apis=drafts(projectId,id);
+                apis.put(projection.apiId(),projection.api());
+                return ir.buildProjected(projectId,code,withEdge,apis,removed,projection.nodes().values());
+            }
+        }
         return ir.buildProjected(projectId,code,edges,drafts(projectId,id),removed);
     }
 
