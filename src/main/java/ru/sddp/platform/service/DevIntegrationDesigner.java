@@ -5,10 +5,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.http.HttpStatus;
@@ -48,8 +48,20 @@ public class DevIntegrationDesigner {
     public record NewProject(@NotBlank @Size(max=240) String name, @NotBlank @Size(max=2000) String purpose,
                              @NotNull @Valid Design integration) {}
 
-    public record Projection(Map<UUID,ServiceNode> nodes, UUID apiId, ServiceApi api, ApiModels.Edge edge) {}
-    public enum MatchKind { ADD, UPDATE, REUSE, CONFLICT }
+    public enum Element { SOURCE, TARGET, API, CONNECTION }
+    public record Plan(Design design, Set<Element> accepted) {
+        public Plan {
+            accepted=accepted==null ? Set.of(Element.values()) : Set.copyOf(accepted);
+        }
+
+        boolean includes(Element element) {
+            return accepted.contains(element);
+        }
+    }
+
+    public record Projection(Map<UUID,ServiceNode> nodes, UUID sourceId, UUID targetId, UUID apiId,
+                             ServiceApi api, ApiModels.Edge edge, List<Match> matches) {}
+    public enum MatchKind { ADD, UPDATE, REUSE, CONFLICT, REJECTED }
     public record Match(String object, MatchKind kind, UUID id, String label, String reason,
                         JsonNode before, JsonNode after) {}
 
@@ -127,36 +139,51 @@ public class DevIntegrationDesigner {
         }
     }
 
-    public List<Match> match(JsonNode model, Design design) {
-        var result=new ArrayList<Match>();
+    public List<Match> match(JsonNode model, Plan plan) {
+        var design=plan.design();
         String source=design.sourceService().trim(), target=design.targetService().trim();
-        result.add(matchService(model,"source",design.sourceServiceId(),source));
-        result.add(source.equals(target) || (design.targetServiceId()!=null && design.targetServiceId().equals(design.sourceServiceId()))
+        var sourceMatch=plan.includes(Element.SOURCE) ? matchService(model,"source",design.sourceServiceId(),source)
+            : rejected("source",source);
+        boolean sameService=plan.includes(Element.SOURCE) && (source.equals(target)
+            || (design.targetServiceId()!=null && design.targetServiceId().equals(design.sourceServiceId())));
+        var targetMatch=plan.includes(Element.TARGET) ? (sameService
             ? conflict("target",design.targetServiceId(),target,"SAME_SERVICE")
-            : matchService(model,"target",design.targetServiceId(),target));
+            : matchService(model,"target",design.targetServiceId(),target)) : rejected("target",target);
+        String apiLabel=design.apiName().trim()+" v"+design.apiVersion().trim();
+        var apiMatch=plan.includes(Element.API) ? (plan.includes(Element.TARGET) ? matchApi(model,design,apiLabel)
+            : conflict("api",design.targetApiId(),apiLabel,"REQUIRES_TARGET")) : rejected("api",apiLabel);
+        String edgeLabel=source+" → "+target;
+        var edgeMatch=plan.includes(Element.CONNECTION)
+            ? (plan.accepted().containsAll(Set.of(Element.SOURCE,Element.TARGET,Element.API))
+                ? matchConnection(model,design,edgeLabel)
+                : conflict("connection",design.connectionId(),edgeLabel,"REQUIRES_CONNECTION_INPUTS"))
+            : rejected("connection",edgeLabel);
+        return List.of(sourceMatch,targetMatch,apiMatch,edgeMatch);
+    }
+
+    private Match matchApi(JsonNode model,Design design,String label) {
         var contract=apiRequest(design);
-        String label=contract.name()+" v"+contract.version();
         var api=find(model,"apis",design.targetApiId());
         var apiCollision=model.path("apis").properties().stream().filter(entry ->
             field(entry.getValue(),"service_id",design.targetServiceId()) &&
             contract.name().equals(entry.getValue().path("name").asText()) &&
             contract.version().equals(entry.getValue().path("version").asText())).findFirst();
         if (design.targetApiId()==null) {
-            result.add(apiCollision.map(entry -> new Match("api",MatchKind.CONFLICT,UUID.fromString(entry.getKey()),label,
+            return apiCollision.map(entry -> new Match("api",MatchKind.CONFLICT,UUID.fromString(entry.getKey()),label,
                     "CHOOSE_ID",contractFields(entry.getValue()),null))
-                .orElse(new Match("api",MatchKind.ADD,null,label,null,null,null)));
-        } else if (api.isMissingNode()) {
-            result.add(conflict("api",design.targetApiId(),label,"UNKNOWN_ID"));
-        } else if (!field(api,"service_id",design.targetServiceId()) || !"REQUEST_RESPONSE".equals(api.path("pattern").asText())) {
-            result.add(conflict("api",design.targetApiId(),label,"API_OWNER_OR_PATTERN"));
-        } else if (!contract.name().equals(api.path("name").asText()) || !contract.version().equals(api.path("version").asText())
-                || !Objects.equals(contract.requestSchema(),api.get("request_schema"))
-                || !Objects.equals(json.valueToTree(contract.responseSchema()),api.path("response_schema"))) {
-            result.add(new Match("api",MatchKind.CONFLICT,design.targetApiId(),label,"API_CHANGE",contractFields(api),null));
-        } else {
-            result.add(new Match("api",MatchKind.REUSE,design.targetApiId(),label,null,null,null));
+                .orElse(new Match("api",MatchKind.ADD,null,label,null,null,null));
         }
-        String edgeLabel=source+" → "+target;
+        if (api.isMissingNode()) return conflict("api",design.targetApiId(),label,"UNKNOWN_ID");
+        if (!field(api,"service_id",design.targetServiceId()) || !"REQUEST_RESPONSE".equals(api.path("pattern").asText()))
+            return conflict("api",design.targetApiId(),label,"API_OWNER_OR_PATTERN");
+        if (!contract.name().equals(api.path("name").asText()) || !contract.version().equals(api.path("version").asText())
+                || !Objects.equals(contract.requestSchema(),api.get("request_schema"))
+                || !Objects.equals(json.valueToTree(contract.responseSchema()),api.path("response_schema")))
+            return new Match("api",MatchKind.CONFLICT,design.targetApiId(),label,"API_CHANGE",contractFields(api),null);
+        return new Match("api",MatchKind.REUSE,design.targetApiId(),label,null,null,null);
+    }
+
+    private Match matchConnection(JsonNode model,Design design,String label) {
         var existing=find(model,"connections",design.connectionId());
         if (design.connectionId()==null) {
             var duplicates=model.path("connections").properties().stream().filter(entry -> {
@@ -166,24 +193,25 @@ public class DevIntegrationDesigner {
                     && field(edge,"target_api_id",design.targetApiId())
                     && edge.path("connection_settings").equals(settings(design,edge.path("connection_settings")));
             }).toList();
-            if (duplicates.isEmpty()) result.add(new Match("connection",MatchKind.ADD,null,edgeLabel,null,null,null));
-            else if (duplicates.size()==1)
-                result.add(conflict("connection",UUID.fromString(duplicates.getFirst().getKey()),edgeLabel,"CHOOSE_ID"));
-            else result.add(conflict("connection",null,edgeLabel,"AMBIGUOUS_CONNECTION"));
-        } else if (existing.isMissingNode()) {
-            result.add(conflict("connection",design.connectionId(),edgeLabel,"UNKNOWN_ID"));
-        } else if (!"DEV".equals(existing.path("environment").asText()) || !"REST".equals(existing.path("transport_type").asText())) {
-            result.add(conflict("connection",design.connectionId(),edgeLabel,"CONNECTION_SCOPE"));
-        } else if (!field(existing,"source_service_id",design.sourceServiceId())
-                || !field(existing,"target_service_id",design.targetServiceId()) || !field(existing,"target_api_id",design.targetApiId())) {
-            result.add(conflict("connection",design.connectionId(),edgeLabel,"CONNECTION_BINDINGS"));
-        } else {
-            var before=existing.path("connection_settings");
-            var after=settings(design,before);
-            result.add(new Match("connection",before.equals(after) ? MatchKind.REUSE : MatchKind.UPDATE,
-                design.connectionId(),edgeLabel,null,before,after));
+            if (duplicates.isEmpty()) return new Match("connection",MatchKind.ADD,null,label,null,null,null);
+            if (duplicates.size()==1)
+                return conflict("connection",UUID.fromString(duplicates.getFirst().getKey()),label,"CHOOSE_ID");
+            return conflict("connection",null,label,"AMBIGUOUS_CONNECTION");
         }
-        return List.copyOf(result);
+        if (existing.isMissingNode()) return conflict("connection",design.connectionId(),label,"UNKNOWN_ID");
+        if (!"DEV".equals(existing.path("environment").asText()) || !"REST".equals(existing.path("transport_type").asText()))
+            return conflict("connection",design.connectionId(),label,"CONNECTION_SCOPE");
+        if (!field(existing,"source_service_id",design.sourceServiceId())
+                || !field(existing,"target_service_id",design.targetServiceId()) || !field(existing,"target_api_id",design.targetApiId()))
+            return conflict("connection",design.connectionId(),label,"CONNECTION_BINDINGS");
+        var before=existing.path("connection_settings");
+        var after=settings(design,before);
+        return new Match("connection",before.equals(after) ? MatchKind.REUSE : MatchKind.UPDATE,
+            design.connectionId(),label,null,before,after);
+    }
+
+    private Match rejected(String role,String label) {
+        return new Match(role,MatchKind.REJECTED,null,label,null,null,null);
     }
 
     private Match matchService(JsonNode model,String role,UUID id,String name) {
@@ -217,44 +245,59 @@ public class DevIntegrationDesigner {
         return id!=null && id.toString().equals(item.path(field).asText());
     }
 
-    public Projection project(UUID projectId, UUID id, Design design, JsonNode model) {
-        var matches=match(model,design);
+    public Projection project(UUID projectId, UUID id, Plan plan, JsonNode model) {
+        var design=plan.design();
+        var matches=match(model,plan);
         matches.stream().filter(item -> item.kind()==MatchKind.CONFLICT).findFirst().ifPresent(item -> {
             throw new ResponseStatusException(HttpStatus.CONFLICT,item.object()+": "+item.reason());
         });
-        if (matches.stream().allMatch(item -> item.kind()==MatchKind.REUSE))
+        if (matches.stream().noneMatch(item -> item.kind()==MatchKind.ADD || item.kind()==MatchKind.UPDATE))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"The design contains no changes");
         var project=projects.require(projectId);
-        schemas.validate(design.requestSchema());
-        if (design.responseSchema()!=null && !design.responseSchema().isNull()) schemas.validate(design.responseSchema());
-        UUID sourceId=Objects.requireNonNullElse(design.sourceServiceId(),localId(id,"source"));
-        UUID targetId=Objects.requireNonNullElse(design.targetServiceId(),localId(id,"target"));
-        UUID apiId=Objects.requireNonNullElse(design.targetApiId(),localId(id,"api"));
+        UUID sourceId=plan.includes(Element.SOURCE) ? Objects.requireNonNullElse(design.sourceServiceId(),localId(id,"source")) : null;
+        UUID targetId=plan.includes(Element.TARGET) ? Objects.requireNonNullElse(design.targetServiceId(),localId(id,"target")) : null;
+        UUID apiId=plan.includes(Element.API) ? Objects.requireNonNullElse(design.targetApiId(),localId(id,"api")) : null;
         var nodes=new HashMap<UUID,ServiceNode>();
-        if (design.sourceServiceId()==null)
+        if (sourceId!=null && design.sourceServiceId()==null)
             nodes.put(sourceId,ServiceNode.draft(sourceId,project,design.sourceService().trim(),ServiceType.CORE));
-        if (design.targetServiceId()==null)
+        if (targetId!=null && design.targetServiceId()==null)
             nodes.put(targetId,ServiceNode.draft(targetId,project,design.targetService().trim(),ServiceType.CORE));
         ServiceApi api=null;
-        if (design.targetApiId()==null) {
+        if (apiId!=null) {
+            schemas.validate(design.requestSchema());
+            if (design.responseSchema()!=null && !design.responseSchema().isNull()) schemas.validate(design.responseSchema());
+        }
+        if (apiId!=null && design.targetApiId()==null) {
             var target=nodes.containsKey(targetId) ? nodes.get(targetId) : catalog.requireService(projectId,targetId);
             var contract=apiRequest(design);
             api=new ServiceApi(target,contract.name(),contract.version(),null,contract.pattern(),
                 contract.requestSchema(),contract.responseSchema());
         }
-        var edge=topology.previewConnection(projectId,id,connection(design,sourceId,targetId,apiId,model),
-            api==null ? Map.of() : Map.of(apiId,api),nodes);
-        return new Projection(nodes,apiId,api,edge);
+        var edge=plan.includes(Element.CONNECTION)
+            ? topology.previewConnection(projectId,id,connection(design,sourceId,targetId,apiId,model),
+                api==null ? Map.of() : Map.of(apiId,api),nodes)
+            : null;
+        return new Projection(nodes,sourceId,targetId,apiId,api,edge,matches);
     }
 
-    public Map<UUID,UUID> apply(UUID projectId, UUID id, Design design, JsonNode model, boolean confirmProtected) {
-        UUID source=service(projectId,design.sourceServiceId(),design.sourceService());
-        UUID target=service(projectId,design.targetServiceId(),design.targetService());
-        UUID api=design.targetApiId()==null ? catalog.createApi(projectId,target,apiRequest(design)).id() : design.targetApiId();
-        var request=connection(design,source,target,api,model);
-        UUID edge=design.connectionId()==null ? topology.addConnection(projectId,request,confirmProtected).id()
-            : topology.updateConnection(projectId,design.connectionId(),request,confirmProtected).id();
-        return Map.of(localId(id,"source"),source,localId(id,"target"),target,localId(id,"api"),api,id,edge);
+    public Map<UUID,UUID> apply(UUID projectId, UUID id, Plan plan, JsonNode model, boolean confirmProtected) {
+        var design=plan.design();
+        var ids=new HashMap<UUID,UUID>();
+        UUID source=plan.includes(Element.SOURCE) ? service(projectId,design.sourceServiceId(),design.sourceService()) : null;
+        UUID target=plan.includes(Element.TARGET) ? service(projectId,design.targetServiceId(),design.targetService()) : null;
+        UUID api=null;
+        if (plan.includes(Element.API))
+            api=design.targetApiId()==null ? catalog.createApi(projectId,target,apiRequest(design)).id() : design.targetApiId();
+        if (source!=null) ids.put(localId(id,"source"),source);
+        if (target!=null) ids.put(localId(id,"target"),target);
+        if (api!=null) ids.put(localId(id,"api"),api);
+        if (plan.includes(Element.CONNECTION)) {
+            var request=connection(design,source,target,api,model);
+            UUID edge=design.connectionId()==null ? topology.addConnection(projectId,request,confirmProtected).id()
+                : topology.updateConnection(projectId,design.connectionId(),request,confirmProtected).id();
+            ids.put(id,edge);
+        }
+        return ids;
     }
 
     private UUID service(UUID projectId,UUID id,String name) {

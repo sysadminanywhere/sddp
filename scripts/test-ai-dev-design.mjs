@@ -200,6 +200,87 @@ try {
   await ambiguousMatch(ambiguousSet.id,409);
   const freshSet=await api(base+'/specifications/'+ambiguousRfc.id+'/change-sets?version=1',{});
   assert.equal((await ambiguousMatch(freshSet.id)).at(-1).reason,'AMBIGUOUS_CONNECTION');
+
+  const partialRfc=await api(base+'/specifications',{title:'Accept only the new target and its API'});
+  const partialSet=await api(base+'/specifications/'+partialRfc.id+'/change-sets?version=1',{});
+  const partialRoute=base+'/change-sets/'+partialSet.id;
+  const partialDesign={...matched,sourceService:'Discarded source',sourceServiceId:null,targetService:'Ledger',
+    targetServiceId:null,targetApiId:null,connectionId:null};
+  const partial={revision:1,design:partialDesign,accepted:['TARGET','API']};
+  assert.deepEqual((await api(partialRoute+'/design-match',partial,designer)).map(item=>item.kind),
+    ['REJECTED','ADD','ADD','REJECTED']);
+  const missingTarget={...partial,accepted:['API']};
+  const missingSource={...partial,accepted:['TARGET','API','CONNECTION']};
+  assert.equal((await api(partialRoute+'/design-match',missingTarget,designer))[2].reason,'REQUIRES_TARGET');
+  assert.equal((await api(partialRoute+'/design-match',missingSource,designer))[3].reason,'REQUIRES_CONNECTION_INPUTS');
+  for (const invalid of [missingTarget,missingSource,{...partial,accepted:[]}])
+    await api(partialRoute+'/design',invalid,designer,409);
+  assert.deepEqual((await api(partialRoute+'/preview')).proposals,[]);
+
+  if (process.env.SDDP_TEST_BROWSER==='1') {
+    const {chromium}=createRequire(import.meta.url)('playwright');
+    const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+    try {
+      const page=await browser.newPage({baseURL:origin.origin});
+      page.setDefaultTimeout(12_000);
+      await page.goto('/oauth2/authorization/sddp');
+      await page.goto('/specifications.html?'+new URLSearchParams({projectId:project,specification:partialRfc.id}));
+      await page.locator('#architecture').click();
+      await page.locator('#compare').click();
+      await page.getByText('Design a DEV integration with AI',{exact:true}).click();
+      await page.getByLabel('Describe the two services and their interaction').fill(prompt);
+      await page.getByRole('button',{name:'Generate design preview'}).click();
+      const results=page.locator('[data-design-matches]');
+      const stage=page.getByRole('button',{name:'Add design to Change Set'});
+      const source=page.getByRole('checkbox',{name:'Accept source service'});
+      const connection=page.getByRole('checkbox',{name:'Accept DEV connection'});
+      await source.uncheck();
+      await results.getByText('Accept both services and the target API to include this connection.',{exact:false}).waitFor();
+      assert.equal(await stage.isDisabled(),true);
+      await source.check();
+      await results.getByText('Reuse · Source service',{exact:false}).waitFor();
+      await source.uncheck();
+      await connection.uncheck();
+      await page.getByLabel('Target service',{exact:true}).fill('Ledger');
+      await page.getByLabel('Target service UUID',{exact:true}).fill('');
+      await page.getByLabel('Target API UUID',{exact:true}).fill('');
+      await results.getByText('Addition · Target service · Ledger',{exact:true}).waitFor();
+      await results.getByText('Rejected · DEV connection',{exact:false}).waitFor();
+      await stage.click();
+      await page.locator('[data-change-summary]').getByText('Rejected · DEV connection',{exact:false}).waitFor();
+    } finally {
+      await browser.close();
+    }
+  } else {
+    await api(partialRoute+'/design',partial,designer);
+  }
+  const [picked]=(await api(partialRoute+'/preview')).proposals;
+  assert.equal(picked.hasConnection,false);
+  assert.equal(picked.source,undefined);
+  assert.deepEqual(picked.matches.map(item=>item.kind),['REJECTED','ADD','ADD','REJECTED']);
+  const projected=await api(partialRoute+'/ir?environment=DEV');
+  const ledger=projected.services.find(service=>service.service_name==='Ledger');
+  assert.deepEqual(ledger.outbound_connections,[]);
+  assert.ok(!(await api(base+'/services')).some(service=>service.name==='Ledger'));
+  const priorDev=(await api(base+'/topology?environment=DEV')).edges;
+  const priorApis=await api(base+'/apis');
+  await api(base+'/services',{name:'Independent catalog change',serviceType:'CORE'},admin,201);
+  const rebased=await api(partialRoute+'/rebase',{},designer);
+  const [rebasedProposal]=(await api(base+'/change-sets/'+rebased.id+'/preview')).proposals;
+  assert.deepEqual(rebasedProposal.matches,picked.matches);
+  const partialReview=await api(base+'/rfc-reviews',{specification:partialRfc.id,revision:1,
+    changeSet:rebased.id,environment:'DEV'},admin,201);
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']])
+    await api(base+'/rfc-reviews/'+partialReview.id+'/decisions',{role,accepted:true,reason:'Reviewed'},
+      await token(role,project,permission));
+  await api(base+'/rfc-reviews/'+partialReview.id+'/apply',{},designer);
+  const afterServices=await api(base+'/services');
+  assert.deepEqual(afterServices.map(service=>service.name).sort(),['Independent catalog change','Ledger','Orders','Payments']);
+  const afterApis=await api(base+'/apis');
+  assert.equal(afterApis.length,priorApis.length+1);
+  assert.ok(afterApis.some(api=>api.serviceId===afterServices.find(service=>service.name==='Ledger').id));
+  assert.deepEqual((await api(base+'/topology?environment=DEV')).edges,priorDev);
+  assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
   console.log('AI DEV design preview, edited draft, permissions, approval and atomic application passed');
 } finally {
   fixture.closeAllConnections();

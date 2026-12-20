@@ -1241,7 +1241,7 @@
 
   function designMatches(matches, editor) {
     const kinds={ADD:tr('Addition','Добавление'),UPDATE:tr('Change','Изменение'),
-      REUSE:tr('Reuse','Использование'),CONFLICT:tr('Conflict','Конфликт')};
+      REUSE:tr('Reuse','Использование'),CONFLICT:tr('Conflict','Конфликт'),REJECTED:tr('Rejected','Отклонено')};
     const roles={
       source:[tr('Source service','Сервис-источник'),'sourceServiceId'],
       target:[tr('Target service','Целевой сервис'),'targetServiceId'],
@@ -1259,6 +1259,9 @@
       CONNECTION_BINDINGS:tr('The endpoints and target API must match the existing connection.','Конечные точки и целевой API должны совпадать с существующей связью.'),
       AMBIGUOUS_CONNECTION:tr('Several connections match these settings. Specify a connection UUID.','Этим настройкам соответствуют несколько связей. Укажите UUID связи.'),
       DRAFT_OPERATION:tr('This Change Set already has a conflicting operation.','В наборе уже есть конфликтующее изменение.'),
+      REQUIRES_TARGET:tr('Accept the target service to include its API.','Примите целевой сервис, чтобы включить его API.'),
+      REQUIRES_CONNECTION_INPUTS:tr('Accept both services and the target API to include this connection.',
+        'Примите оба сервиса и целевой API, чтобы включить связь.'),
     };
     const list=document.createElement('ul');
     for (const match of matches) {
@@ -1334,6 +1337,29 @@
         if (!current()) return;
         const edit=document.createElement('form');
         edit.className='form';
+        const selection=document.createElement('fieldset');
+        const legend=document.createElement('legend');
+        legend.textContent=tr('Elements to accept','Элементы для принятия');
+        const help=document.createElement('p');
+        help.textContent=tr('Clear a checkbox to reject an element. An API needs its target service. A connection needs both services and the API.',
+          'Снимите отметку, чтобы отклонить элемент. API требует целевой сервис, а связь — оба сервиса и API.');
+        selection.append(legend,help);
+        const elements=[
+          ['SOURCE',tr('Accept source service','Принять сервис-источник'),['sourceService','sourceServiceId']],
+          ['TARGET',tr('Accept target service','Принять целевой сервис'),['targetService','targetServiceId']],
+          ['API',tr('Accept target API','Принять целевой API'),['apiName','apiVersion','requestSchema','responseSchema','targetApiId']],
+          ['CONNECTION',tr('Accept DEV connection','Принять связь DEV'),['host','port','path','connectionId']],
+        ].map(([value,label,fields])=>{
+          const entry=document.createElement('label');
+          entry.className='inline';
+          const checkbox=document.createElement('input');
+          checkbox.type='checkbox';
+          checkbox.checked=true;
+          entry.append(checkbox,label);
+          selection.append(entry);
+          return {value,checkbox,fields};
+        });
+        edit.append(selection);
         window.SDDP.designFields.append(edit,proposal,true);
         const comparison=document.createElement('div');
         comparison.setAttribute('aria-live','polite');
@@ -1350,11 +1376,15 @@
         actions.append(stage,discard);
         edit.append(comparison,actions);
         let timer, check=0;
+        const draft=()=>({
+          revision:activeSpec.version,
+          design:window.SDDP.designFields.read(edit,proposal),
+          accepted:elements.filter(element=>element.checkbox.checked).map(element=>element.value),
+        });
         const refresh=async version=>{
           if (!current() || !preview.contains(edit) || !edit.checkValidity()) return;
           try {
-            const design=window.SDDP.designFields.read(edit);
-            const matches=await (await post('/design-match',{revision:activeSpec.version,design})).json();
+            const matches=await (await post('/design-match',draft())).json();
             if (version!==check || !current() || !preview.contains(edit)) return;
             comparison.replaceChildren(designMatches(matches,edit));
             const changed=matches.some(match=>match.kind==='ADD' || match.kind==='UPDATE');
@@ -1364,8 +1394,9 @@
           } catch(e) { if (version===check && preview.contains(edit)) status.textContent=e.message; }
         };
         const schedule=()=>{
+          for (const {checkbox,fields} of elements)
+            for (const field of fields) edit.elements[field].disabled=!checkbox.checked;
           stage.disabled=true;
-          comparison.replaceChildren();
           clearTimeout(timer);
           const version=++check;
           timer=setTimeout(()=>refresh(version),250);
@@ -1375,12 +1406,14 @@
           submit.preventDefault();
           if (!current() || stage.disabled) return;
           stage.disabled=true;
+          edit.inert=true;
           try {
-            const design=window.SDDP.designFields.read(edit);
-            await post('/design',{revision:activeSpec.version,design});
+            await post('/design',draft());
             if (current()) $('compare').click();
-          } catch(e) { status.textContent=e.message; }
-          finally { stage.disabled=false; }
+          } catch(e) {
+            status.textContent=e.message;
+            stage.disabled=false;
+          } finally { edit.inert=false; }
         };
         preview.append(edit);
         schedule();
@@ -1579,7 +1612,7 @@
         const target = edge.targetApi ?? (edge.name ? edge.name+' v'+edge.version : edge.id);
         if (edge.matches) {
           const title=document.createElement('h3');
-          title.textContent=tr('Proposed DEV integration','Предложенная связь DEV');
+          title.textContent=tr('Proposed DEV design','Предложение для DEV');
           const details=document.createElement('details');
           const summary=document.createElement('summary');
           summary.textContent=tr('Proposal details','Подробности предложения');
@@ -1615,9 +1648,9 @@
         const draftNodes=proposals.flatMap(edge=>edge.design ? [
           {id:edge.source,name:edge.design.sourceService,serviceType:'CORE'},
           {id:edge.target,name:edge.design.targetService,serviceType:'CORE'}
-        ] : []).filter(node=>!graph.nodes.some(existing=>existing.id===node.id));
+        ] : []).filter(node=>node.id && !graph.nodes.some(existing=>existing.id===node.id));
         const edges = new Map(graph.edges.map(edge=>[edge.id,edge]));
-        proposals.forEach(edge=>edges.set(edge.id,{...edges.get(edge.id),...edge}));
+        proposals.filter(edge=>edge.hasConnection!==false).forEach(edge=>edges.set(edge.id,{...edges.get(edge.id),...edge}));
         $('graph').hidden = false;
         const filter = document.createElement('label');
         const relatedOnly = document.createElement('input');

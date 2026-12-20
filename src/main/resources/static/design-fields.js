@@ -54,14 +54,15 @@
     }
   }
 
-  function read(form) {
+  function read(form,original={}) {
     const data=new FormData(form);
-    const design=Object.fromEntries(fields.map(([name])=>[name,data.get(name)]));
-    for (const key of ['requestSchema','responseSchema'])
-      design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
-    design.port=Number(design.port);
+    const design=Object.fromEntries(fields.map(([name])=>[name,data.has(name) ? data.get(name) : original[name]]));
+    for (const key of ['requestSchema','responseSchema']) {
+      if (data.has(key)) design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
+    }
+    if (data.has('port')) design.port=Number(design.port);
     for (const [key] of identifiers) {
-      const id=data.get(key)?.trim();
+      const id=data.has(key) ? data.get(key).trim() : original[key];
       if (id) design[key]=id;
     }
     return design;
