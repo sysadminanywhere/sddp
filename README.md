@@ -72,6 +72,8 @@ The default profile is `docker`. Use the `k8s` profile for the Kubernetes execut
 
 Authentication is disabled by default. For remote browser access, serve the application through an HTTPS gateway and configure browser OIDC or gateway authentication. API clients can use bearer tokens when `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI` are configured. See the callback and access rules in the [Technical Reference](TECHNICAL.md#security-model).
 
+Use **Help** in the top navigation for the guide to projects, the catalog, graph, RFC review, builds and delivery. The guide and page hints follow the interface language. The first-visit tour can be skipped or restarted from Help.
+
 ---
 
 ## Experimental specification editor

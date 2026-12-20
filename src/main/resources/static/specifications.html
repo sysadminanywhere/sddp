@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Feature RFC · SDDP</title>
+  <title data-i18n="help.specificationsTitle">Specifications · SDDP</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/flow/graph.css">
   <style>
@@ -21,16 +22,21 @@
     #fields .comparison { border-left:3px solid #5096e5; padding-left:1rem }
   </style>
 </head>
-<body>
+<body data-page="specifications">
   <div id="app-shell"></div>
   <main class="page">
-    <a id="back"></a>
-    <h1 id="heading"></h1>
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
+      <a href="/index.html" data-i18n="nav.projects">Projects</a>
+      <span class="breadcrumb-sep">/</span>
+      <a id="back"></a>
+    </nav>
+    <div class="page-head"><h1 id="heading"></h1></div>
     <form class="card button-row" id="create">
       <input id="title" maxlength="240" required>
-      <select id="template"></select>
+      <select id="template" aria-describedby="template-help"></select>
       <button id="submit" disabled></button>
     </form>
+    <p id="template-help" class="hint section-gap" data-i18n="help.template"></p>
     <div id="list" class="button-row section-gap"></div>
     <form id="knowledge-search" class="button-row section-gap">
       <label id="knowledge-label" for="knowledge-query"></label>

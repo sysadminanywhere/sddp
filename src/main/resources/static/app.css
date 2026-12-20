@@ -181,22 +181,22 @@ textarea { min-height: 96px; resize: vertical; font-family: ui-monospace, Consol
 input[type="file"] { padding: 7px; }
 input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 
-button {
+button, .button-link {
   cursor: pointer;
   border-color: var(--accent-strong);
   background: linear-gradient(180deg, #5b95ff, var(--accent-strong));
   font-weight: 600;
   font-size: 13px;
 }
-button:hover { filter: brightness(1.08); }
+button:hover, .button-link:hover { filter: brightness(1.08); }
 button:disabled { opacity: .5; cursor: not-allowed; }
-button.secondary {
+button.secondary, .button-link.secondary {
   border-color: var(--border);
   background: var(--surface-2);
   color: var(--text);
   font-weight: 500;
 }
-button.danger { border-color: #6b2b35; background: #3a1b22; color: #ffb4b4; }
+button.danger, .button-link.danger { border-color: #6b2b35; background: #3a1b22; color: #ffb4b4; }
 button.link {
   padding: 0;
   border: 0;
@@ -216,21 +216,34 @@ button.link:hover { text-decoration: underline; filter: none; }
   padding: 9px 11px;
   border: 1px solid var(--accent-strong);
   border-radius: 9px;
-  background: linear-gradient(180deg, #5b95ff, var(--accent-strong));
-  color: #fff;
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--text);
   text-decoration: none;
   white-space: nowrap;
 }
-.button-link:hover { filter: brightness(1.08); text-decoration: none; }
-.button-link.secondary {
-  border-color: var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-weight: 500;
+a:focus-visible, button:focus-visible, summary:focus-visible,
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+.app-tour h2:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
-.button-link.danger { border-color: #6b2b35; background: #3a1b22; color: #ffb4b4; }
+
+.contextual-help {
+  margin-block-end: 14px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.contextual-help summary { color: var(--text); cursor: pointer; }
+.contextual-help p { margin-block: 8px; line-height: 1.5; }
+.app-tour { margin-block-end: 14px; }
+.app-tour .button-row { margin-block-start: 10px; }
+.help-page { max-width: 920px; }
+.help-page section[id] { scroll-margin-block-start: 9rem; }
+.help-page section p { line-height: 1.6; }
+.help-navigation a { padding: 8px 10px; }
 
 .detail-grid {
   display: grid;

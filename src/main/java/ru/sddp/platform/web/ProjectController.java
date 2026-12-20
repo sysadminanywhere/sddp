@@ -49,7 +49,10 @@ public class ProjectController {
         var policy = new ru.sddp.platform.config.ProjectAccessPolicy();
         return java.util.Map.of("specifications", specificationsEnabled,"reviews",specificationsEnabled && oidcEnabled,
             "build", !oidcEnabled || policy.hasPermission(user,projectId.toString(),"build"),
-            "buildPlugins", !oidcEnabled || policy.isAdministrator(user));
+            "buildPlugins", !oidcEnabled || policy.isAdministrator(user),
+            "design", !oidcEnabled || policy.hasPermission(user,projectId.toString(),"design"),
+            "edit", !oidcEnabled || policy.hasPermission(user,projectId.toString(),"edit"),
+            "publish", oidcEnabled && policy.hasPermission(user,projectId.toString(),"publish"));
     }
 
     @DeleteMapping("/{projectId}") @ResponseStatus(HttpStatus.NO_CONTENT)

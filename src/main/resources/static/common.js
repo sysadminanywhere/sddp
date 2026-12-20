@@ -6,6 +6,10 @@
   const NAV = [
     { page: 'projects', href: '/index.html', label: 'nav.projects' },
   ];
+  const helpTopics = {
+    projects: 'projects', project: 'catalog', service: 'catalog', 'service-form': 'catalog', api: 'catalog',
+    connection: 'graph', graph: 'graph', environment: 'graph', specifications: 'rfc',
+  };
 
   const params = new URLSearchParams(location.search);
   const state = {
@@ -73,6 +77,12 @@
     }
   }
 
+  async function errorMessage(response) {
+    const message = problemMessage(await response.text());
+    const hint = {401: 'help.signIn', 403: 'help.access', 409: 'help.conflict', 412: 'help.conflict'}[response.status];
+    return hint ? message + ' ' + t(hint) : message;
+  }
+
   let browserSession;
   async function sessionFetch(path, options = {}) {
     const url = new URL(path,location.href);
@@ -110,7 +120,7 @@
       init.body = JSON.stringify(body);
     }
     const response = await sessionFetch(path, init);
-    if (!response.ok) throw new Error(problemMessage(await response.text()));
+    if (!response.ok) throw new Error(await errorMessage(response));
     return response;
   }
 
@@ -293,17 +303,18 @@
         </div>
         <nav class="main-nav" aria-label="${t('shell.mainNav')}">
           ${NAV.map(item => `<a href="${item.href}"${item.page === page ? ' aria-current="page"' : ''}>${t(item.label)}</a>`).join('')}
+          <a id="help-link" href="/help.html${helpTopics[page] ? '#' + helpTopics[page] : ''}"${page === 'help' ? ' aria-current="page"' : ''}>${t('help.title')}</a>
         </nav>
         <label class="context-field language-field"><span>${t('shell.language')}</span>
           <select id="languageSelect" aria-label="${t('shell.language')}">${languageOptions()}</select>
         </label>
       </header>
       <div class="context-bar">
-        ${page !== 'projects'
+        ${page !== 'projects' && page !== 'help'
           ? `<label class="context-field"><span>${t('shell.environment')}</span><select id="environmentSelect" aria-label="${t('shell.environment')}">
               ${environmentOptions()}
             </select></label>`
-          : `<span class="context-note">${t('shell.projectsHint')}</span>`}
+          : page === 'projects' ? `<span class="context-note">${t('shell.projectsHint')}</span>` : ''}
         <output id="status" class="status" role="status" aria-live="polite"></output>
       </div>`;
     document.getElementById('languageSelect')?.addEventListener('change', event => window.I18N.setLanguage(event.target.value));
@@ -367,17 +378,28 @@
     renderShell();
     bindControls();
     await loadBrowserSession().catch(()=>{});
+    let projectsLoaded = false;
     try {
       await refreshProjects();
+      projectsLoaded = true;
       await refreshEnvironments();
     } catch (error) {
       status(error.message, 'error');
     }
     syncUrl();
+    import('/help.js').then(({ mountHelp }) => mountHelp({
+      page: document.body.dataset.page,
+      topic: helpTopics[document.body.dataset.page],
+      subject: browserSession?.subject,
+      projectsLoaded,
+      read,
+      write,
+    })).catch(() => {});
   }
 
   window.SDDP = {
     sessionFetch,
+    errorMessage,
     state,
     api,
     projectBase,

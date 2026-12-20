@@ -26,9 +26,9 @@
         <form id="createProject" class="form">
           <label>
             <span data-i18n="index.systemName">System name</span>
-            <input id="projectName" name="projectName" placeholder="billing-platform" autocomplete="off" required>
+            <input id="projectName" name="projectName" placeholder="billing-platform" autocomplete="off" aria-describedby="project-name-help" required>
           </label>
-          <p class="hint" data-i18n-html="index.systemNameHint">The project name is unique and becomes <code>system_name</code> in the IR manifest.</p>
+          <p class="hint" id="project-name-help" data-i18n-html="index.systemNameHint">The project name is unique and becomes <code>system_name</code> in the IR manifest.</p>
           <div class="button-row"><button type="submit" data-i18n="index.createProject">Create project</button></div>
         </form>
       </section>

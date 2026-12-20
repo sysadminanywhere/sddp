@@ -428,7 +428,7 @@
 
   async function request(url, options) {
     const response = await window.SDDP.sessionFetch(url, options);
-    if (!response.ok) throw Error(failed + ' HTTP ' + response.status);
+    if (!response.ok) throw Error(await window.SDDP.errorMessage(response));
     return response;
   }
 
@@ -1730,6 +1730,13 @@
 
   async function list() {
     const items = await (await request(base)).json();
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-state';
+      empty.textContent = tr('No specifications yet.','Спецификаций пока нет.');
+      $('list').replaceChildren(empty);
+      return;
+    }
     $('list').replaceChildren(...items.map(item => {
       const button = document.createElement('button');
       button.className = 'secondary';
@@ -1776,7 +1783,7 @@
         const response=await window.SDDP.sessionFetch(project+'/knowledge/search?mode=SEMANTIC&q='+q);
         if (response.status===409) throw Error(tr('Refresh the semantic index and try again.',
           'Обновите семантический индекс и повторите поиск.'));
-        if (!response.ok) throw Error(failed+' HTTP '+response.status);
+        if (!response.ok) throw Error(await window.SDDP.errorMessage(response));
         results=await response.json();
       } else {
         const [documents,knowledge]=await Promise.all([
