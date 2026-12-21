@@ -38,7 +38,7 @@
 ## 0.5.1 — публикация пилота с исправлением Trivy
 
 - [x] Перенести исправление в `main`, отправить `v0.5.1` и опубликовать Docker-образ. Тег указывает на `ab93f74`. [Релизный CI](https://github.com/sysadminanywhere/sddp/actions/runs/50807124318) завершился успешно. Trivy прошёл, а опубликованный образ проверен с PostgreSQL и в изолированном комплекте REST и Kafka. [Образ `sysadminanywhere/sddp:0.5.1`](https://hub.docker.com/r/sysadminanywhere/sddp/tags?name=0.5.1) скачан по digest `sha256:4016ede0418f1480d7c98cde4787110c79dfdae3fdbaedfd04c6347f5062b13e`. Метки OCI подтвердили версию `0.5.1` и коммит `ab93f74`.
-- [ ] Опубликовать страницу GitHub Release после проверок.
+- [x] Опубликовать страницу [GitHub Release для `v0.5.1`](https://github.com/sysadminanywhere/sddp/releases/tag/v0.5.1). Релиз опубликован 21 декабря 2026 года. В описании указаны изменения пилота, ссылка на Docker Hub, команда загрузки и digest образа.
 
 ## Критерий 1.0
 
