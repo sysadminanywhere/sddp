@@ -1323,7 +1323,7 @@
     return list;
   }
 
-  function devDesignForm(container, route, activeSpec, baseline) {
+  function devDesignForm(container, route, activeSpec, baseline, graph, apis) {
     const section = document.createElement('details');
     const heading = document.createElement('summary');
     heading.textContent = tr('Design a DEV integration with AI','Спроектировать интеграцию DEV с ИИ');
@@ -1338,11 +1338,60 @@
     remote.type = 'checkbox';
     const consent = document.createElement('label');
     consent.className = 'inline';
-    consent.append(remote,tr('Allow sending this prompt and project object identifiers and names to remote AI',
-      'Разрешить отправку запроса, идентификаторов и имён объектов проекта удалённому ИИ'));
+    consent.append(remote,tr('Allow sending this prompt, selected source excerpts and project object identifiers and names to remote AI',
+      'Разрешить отправку запроса, выбранных фрагментов источников, идентификаторов и имён объектов проекта удалённому ИИ'));
+    const sources=document.createElement('details');
+    const sourceTitle=document.createElement('summary');
+    sourceTitle.textContent=tr('Select project sources','Выбрать источники проекта');
+    const help=document.createElement('p');
+    help.textContent=tr('Optional. Select up to three saved RFC revisions and three API contracts from this project.',
+      'Необязательно. Выберите до трёх сохранённых ревизий RFC и трёх API-контрактов этого проекта.');
+    function sourceList(id,title) {
+      const field=document.createElement('div');
+      const label=document.createElement('label');
+      const select=document.createElement('select');
+      label.htmlFor=id;
+      label.textContent=title;
+      select.id=id;
+      select.multiple=true;
+      select.size=4;
+      field.append(label,select);
+      return {field,select};
+    }
+    const rfcs=sourceList('design-rfc-sources',tr('RFC sources','Источники RFC'));
+    const contracts=sourceList('design-api-sources',tr('API contract sources','Источники API-контрактов'));
+    const sourceStatus=document.createElement('p');
+    sourceStatus.setAttribute('role','status');
+    for (const api of apis) {
+      const owner=graph.nodes.find(node=>node.id===api.serviceId)?.name ?? api.serviceId;
+      contracts.select.add(new Option(owner+' · '+api.name+' v'+api.version,api.id));
+    }
+    if (!apis.length) contracts.select.disabled=true;
+    sources.append(sourceTitle,help,rfcs.field,contracts.field,sourceStatus);
+    let loaded=false;
+    sources.ontoggle=async ()=>{
+      if (!sources.open || loaded) return;
+      loaded=true;
+      rfcs.select.disabled=true;
+      try {
+        const specs=await window.SDDP.api(projectBase()+'/specifications');
+        for (const item of specs)
+          rfcs.select.add(new Option(item.title+' · v'+item.version,JSON.stringify({id:item.id,revision:item.version})));
+        rfcs.select.disabled=!specs.length;
+        sourceStatus.textContent='';
+      } catch(e) {
+        loaded=false;
+        sourceStatus.textContent=e.message;
+      }
+    };
+    for (const {select} of [rfcs,contracts]) select.onchange=()=>{
+      select.setCustomValidity(select.selectedOptions.length<=3 ? '' :
+        tr('Select up to three sources of this type.','Выберите не более трёх источников этого типа.'));
+      select.reportValidity();
+    };
     const generate = document.createElement('button');
     generate.textContent = tr('Generate design preview','Подготовить предпросмотр');
-    form.append(promptLabel,consent,generate);
+    form.append(promptLabel,sources,consent,generate);
     const preview = document.createElement('div');
     const status = document.createElement('p');
     status.setAttribute('role','status');
@@ -1357,7 +1406,9 @@
       preview.replaceChildren();
       try {
         const proposal=await (await post('/design-preview',{revision:activeSpec.version,
-          prompt:prompt.value,allowRemote:remote.checked})).json();
+          prompt:prompt.value,allowRemote:remote.checked,
+          rfcs:Array.from(rfcs.select.selectedOptions,option=>JSON.parse(option.value)),
+          apiContracts:Array.from(contracts.select.selectedOptions,option=>option.value)})).json();
         if (!current()) return;
         const edit=document.createElement('form');
         edit.className='form';
@@ -1832,7 +1883,7 @@
         if (env==='DEV' && !result.proposals.some(p=>p.operation==='ADD_DEV_INTEGRATION')) {
           window.SDDP.api(projectBase()+'/features').then(features=>{
             if (features.design && spec===activeSpec && $('baselines').value===id && container.contains(checks))
-              devDesignForm(container,route,activeSpec,id);
+              devDesignForm(container,route,activeSpec,id,graph,apis);
           }).catch(()=>{});
         }
         architectureBlockForm(container,id,graph,apis);

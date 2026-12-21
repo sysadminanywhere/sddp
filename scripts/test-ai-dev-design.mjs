@@ -14,10 +14,12 @@ const proposal={
 const prompt='Orders must submit charges to Billing';
 let calls=0;
 let matchedProposal;
+let lastContext;
 const fixture=createServer(async (req,res)=>{
   let raw='';
   for await (const chunk of req) raw+=chunk;
   const context=JSON.parse(raw).messages[1].content;
+  lastContext=context;
   if (matchedProposal) {
     assert.ok(context.startsWith(prompt+'\n'));
     for (const id of [matchedProposal.sourceServiceId,matchedProposal.targetServiceId,
@@ -29,9 +31,10 @@ const fixture=createServer(async (req,res)=>{
 await new Promise((ok,fail)=>fixture.once('error',fail).listen(Number(process.env.SDDP_TEST_AI_PORT ?? 18752),'127.0.0.1',ok));
 
 try {
-  async function token(subject,project,permission) {
+  async function token(subject,project,permission,read=true) {
     const query=new URLSearchParams({subject});
     if (project) { query.set('project',project); query.set('approval',permission); }
+    if (!read) query.set('read','false');
     return (await (await fetch(new URL('/fixture-token?'+query,issuer))).json()).token;
   }
   const admin=await token('design-admin');
@@ -379,7 +382,66 @@ try {
   assert.equal(revertedBinding.mappingRules.target_api,'charge v1');
   assert.deepEqual(await api(base+'/apis'),versioned);
   assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
-  console.log('AI DEV design preview, selection, compatible API versions, protected apply and atomic application passed');
+  const designRfc=await api(base+'/specifications',{title:'Design using saved sources'});
+  const designSet=await api(base+'/specifications/'+designRfc.id+'/change-sets?version=1',{});
+  const sourceRoute=base+'/change-sets/'+designSet.id+'/design-preview';
+  const sourceRfc=await api(base+'/specifications',{title:'Selected source '+randomUUID()});
+  const selected={...promptRequest,rfcs:[{id:sourceRfc.id,revision:1}],apiContracts:[createdVersion.id]};
+  const foreignProject=await api('',{name:'Foreign sources '+randomUUID()},admin,201);
+  const foreignBase='/'+foreignProject.id;
+  const foreignRfc=await api(foreignBase+'/specifications',{title:'Foreign RFC'});
+  const foreignService=await api(foreignBase+'/services',{name:'Foreign service',serviceType:'CORE'},admin,201);
+  const foreignApi=await api(foreignBase+'/services/'+foreignService.id+'/apis',{
+    name:'Foreign API',version:'1',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object'},
+  },admin,201);
+  const beforeSourceCalls=calls;
+  await api(sourceRoute,selected,await token('design-without-read',project,'design',false),403);
+  await api(sourceRoute,selected,reader,403);
+  await api(sourceRoute,{...selected,rfcs:[{id:foreignRfc.id,revision:1}]},admin,404);
+  await api(sourceRoute,{...selected,apiContracts:[foreignApi.id]},admin,404);
+  await api(sourceRoute,{...selected,rfcs:[{id:sourceRfc.id,revision:99}]},designer,404);
+  await api(sourceRoute,{...selected,apiContracts:Array(4).fill(createdVersion.id)},designer,400);
+  assert.equal(calls,beforeSourceCalls);
+  const updatedSource=structuredClone(sourceRfc.document);
+  updatedSource.blocks[0].markdown='## New revision of the source';
+  await api(base+'/specifications/'+sourceRfc.id,updatedSource,admin,200,{'If-Match':'"'+sourceRfc.id+'-1"'},'PATCH');
+  await api(sourceRoute,selected,designer);
+  assert.ok(lastContext.includes('RFC '+sourceRfc.id+' revision 1\n'+sourceRfc.title));
+  assert.ok(lastContext.includes('## Business goal'));
+  assert.ok(!lastContext.includes('New revision of the source'));
+  assert.ok(lastContext.includes('API contract '+createdVersion.id));
+  assert.match(lastContext,/"reference"\s*:/);
+  assert.ok(!lastContext.includes('API contract '+edge.targetApiId));
+  if (process.env.SDDP_TEST_BROWSER==='1') {
+    const {chromium}=createRequire(import.meta.url)('playwright');
+    const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+    try {
+      const page=await browser.newPage({baseURL:origin.origin});
+      page.setDefaultTimeout(12_000);
+      await page.goto('/oauth2/authorization/sddp');
+      await page.goto('/specifications.html?'+new URLSearchParams({projectId:project,specification:designRfc.id}));
+      await page.locator('#architecture').click();
+      await page.locator('#compare').click();
+      await page.getByText('Design a DEV integration with AI',{exact:true}).click();
+      await page.getByText('Select project sources',{exact:true}).click();
+      const rfcOptions=page.getByLabel('RFC sources',{exact:true});
+      await rfcOptions.selectOption({label:sourceRfc.title+' · v2'});
+      assert.equal(await rfcOptions.locator('option').filter({hasText:'Foreign RFC'}).count(),0);
+      const contractOptions=page.getByLabel('API contract sources',{exact:true});
+      await contractOptions.locator('option[value="'+createdVersion.id+'"]').waitFor({state:'attached'});
+      assert.equal(await contractOptions.locator('option').filter({hasText:'Foreign API'}).count(),0);
+      await contractOptions.selectOption(createdVersion.id);
+      await page.getByLabel('Describe the two services and their interaction').fill(prompt);
+      await page.getByRole('button',{name:'Generate design preview'}).click();
+      await page.getByRole('checkbox',{name:'Accept target API'}).waitFor();
+      assert.equal(calls,beforeSourceCalls+2);
+      assert.ok(lastContext.includes('RFC '+sourceRfc.id+' revision 2'));
+      assert.ok(lastContext.includes('## New revision of the source'));
+      assert.ok(lastContext.includes('API contract '+createdVersion.id));
+    } finally { await browser.close(); }
+  }
+  assert.deepEqual((await api(base+'/change-sets/'+designSet.id+'/preview')).proposals,[]);
+  console.log('AI DEV design preview, authorized sources, selection, compatible API versions, protected apply and atomic application passed');
 } finally {
   fixture.closeAllConnections();
   fixture.close();

@@ -12,6 +12,9 @@ import ru.sddp.platform.service.DevIntegrationDesigner;
 import ru.sddp.platform.service.DevIntegrationDesigner.Element;
 import ru.sddp.platform.domain.ServiceApi;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.core.Authentication;
+import ru.sddp.platform.config.ProjectAccessPolicy;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,6 +38,7 @@ public class ChangeSetController {
     private final ru.sddp.platform.service.ArchitectureImpact architectureImpact;
     private final ru.sddp.platform.service.IntermediateRepresentationBuilder ir;
     private final DevIntegrationDesigner designer;
+    private final ObjectProvider<ProjectAccessPolicy> accessPolicy;
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager persistence;
     @org.springframework.beans.factory.annotation.Value("${sddp.architecture.trial-project:}")
@@ -46,7 +50,7 @@ public class ChangeSetController {
                                ServiceCatalogService catalog, EnvironmentService environments,
                                ru.sddp.platform.service.IntermediateRepresentationBuilder ir,
                                ru.sddp.platform.service.ArchitectureImpact architectureImpact,
-                               DevIntegrationDesigner designer) {
+                               DevIntegrationDesigner designer,ObjectProvider<ProjectAccessPolicy> accessPolicy) {
         this.architectureImpact = architectureImpact;
         this.ir = ir;
         this.catalog = catalog;
@@ -55,6 +59,7 @@ public class ChangeSetController {
         this.db = db;
         this.json = json;
         this.designer = designer;
+        this.accessPolicy = accessPolicy;
     }
 
     @ExceptionHandler(ResponseStatusException.class)
@@ -309,9 +314,13 @@ public class ChangeSetController {
                                @jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=20)
                                List<@NotNull @Valid Operation> operations) {}
 
+    public record DesignRfcSource(@NotNull UUID id,@jakarta.validation.constraints.Min(1) long revision) {}
+
     public record DesignPrompt(@jakarta.validation.constraints.Min(1) long revision,
                                @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=4000)
-                               String prompt, boolean allowRemote) {}
+                               String prompt, boolean allowRemote,
+                               @jakarta.validation.constraints.Size(max=3) List<@NotNull @Valid DesignRfcSource> rfcs,
+                               @jakarta.validation.constraints.Size(max=3) List<@NotNull UUID> apiContracts) {}
 
     public record DesignDraft(@jakarta.validation.constraints.Min(1) long revision,
                               @NotNull @Valid DevIntegrationDesigner.Design design,
@@ -327,11 +336,44 @@ public class ChangeSetController {
 
     @PostMapping("/change-sets/{id}/design-preview")
     public DevIntegrationDesigner.Design suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
-                                                         @Valid @RequestBody DesignPrompt input) {
+                                                         @Valid @RequestBody DesignPrompt input,Authentication auth) {
         var model=requireCurrentDesignDraft(projectId,id,input.revision());
-        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model);
+        var rfcs=input.rfcs()==null ? List.<DesignRfcSource>of() : input.rfcs();
+        var apis=input.apiContracts()==null ? List.<UUID>of() : input.apiContracts();
+        var policy=accessPolicy.getIfAvailable();
+        if ((!rfcs.isEmpty() || !apis.isEmpty()) && policy!=null && !policy.hasPermission(auth,projectId.toString(),"read"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Read permission is required for design sources");
+        var sources=new ArrayList<String>();
+        for (var rfc : new LinkedHashSet<>(rfcs)) sources.add(designRfcSource(projectId,rfc));
+        for (UUID apiId : new LinkedHashSet<>(apis)) {
+            var api=model.path("apis").path(apiId.toString());
+            if (api.isMissingNode()) throw new ResourceNotFoundException("API contract not found in the project baseline");
+            var contract=json.createObjectNode();
+            for (String field : List.of("name","version","pattern","description","request_schema","response_schema",
+                    "http_operation","event_operation")) {
+                if (api.hasNonNull(field)) contract.set(field,api.get(field));
+            }
+            sources.add("API contract "+apiId+"\n"+contract.toPrettyString());
+        }
+        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources);
         requireCurrentDesignDraft(projectId,id,input.revision());
         return proposal;
+    }
+
+    private String designRfcSource(UUID projectId,DesignRfcSource source) {
+        var rows=db.queryForList("""
+            select s.title,r.document::text as document
+            from specifications s join spec_revisions r on r.project_id=s.project_id and r.spec_id=s.id
+            where s.project_id=? and s.id=? and r.version=?
+            """,projectId,source.id(),source.revision());
+        if (rows.isEmpty()) throw new ResourceNotFoundException("RFC revision not found in the project");
+        var row=rows.getFirst();
+        var context=new StringBuilder("RFC "+source.id()+" revision "+source.revision()+"\n"+row.get("title"));
+        for (var block : json.readTree((String)row.get("document")).path("blocks")) {
+            context.append("\n\n").append(block.path("markdown").asText());
+            if (context.length()>DevIntegrationDesigner.SOURCE_LIMIT) break;
+        }
+        return context.toString();
     }
 
     @PostMapping("/change-sets/{id}/design-match")

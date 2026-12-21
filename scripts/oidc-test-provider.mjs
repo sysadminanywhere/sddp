@@ -27,7 +27,8 @@ createServer(async (req,res)=>{
     const subject=url.searchParams.get('subject') || 'fixture-user';
     const project=url.searchParams.get('project');
     const approval=url.searchParams.get('approval');
-    const claims=project ? {project_permissions:{[project]:['read',approval]}} : {roles:['SDDP_ADMIN']};
+    const permissions=url.searchParams.get('read')==='false' ? [approval] : ['read',approval];
+    const claims=project ? {project_permissions:{[project]:permissions}} : {roles:['SDDP_ADMIN']};
     return json({token:token({iss:issuer,aud:'sddp-test',sub:subject,iat:now,exp:now+300,...claims})});
   }
   if (url.pathname==='/authorize') {
