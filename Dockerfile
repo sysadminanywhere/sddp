@@ -11,11 +11,12 @@ ARG VERSION=unknown
 RUN --mount=type=cache,target=/root/.m2/repository mvn -B -Dmaven.central.url="$MAVEN_CENTRAL_URL" package -DskipTests
 
 # Runtime stage
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jre-alpine-3.24@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
 WORKDIR /app
 
 # Create non-root user
-RUN addgroup -g 1000 -S sddp && adduser -u 1000 -S sddp -G sddp
+RUN apk upgrade --no-cache \
+    && addgroup -g 1000 -S sddp && adduser -u 1000 -S sddp -G sddp
 
 # Copy built jar
 COPY --from=build /app/target/*.jar app.jar

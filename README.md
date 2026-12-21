@@ -99,7 +99,7 @@ To install from Docker Hub, select an image tag that has already been published.
 ```bash
 export POSTGRES_PASSWORD='<strong password>'
 export IMAGE_NAME=docker.io/<owner>/sddp
-export IMAGE_TAG=0.5.0   # replace with a published tag
+export IMAGE_TAG=0.5.1   # replace with a published tag
 
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --no-build
@@ -114,8 +114,8 @@ Upgrades rebuild (`--build`) or pull (`--no-build`) the image and let Flyway mig
 1. Build and push the image to a registry the cluster can pull from:
 
    ```bash
-   docker build -t registry.example.com/sddp:0.5.0 .
-   docker push registry.example.com/sddp:0.5.0
+   docker build -t registry.example.com/sddp:0.5.1 .
+   docker push registry.example.com/sddp:0.5.1
    ```
 
 2. Create the namespace and the database password secret:
@@ -210,7 +210,7 @@ The [0.3.0 release](https://github.com/sysadminanywhere/sddp/releases/tag/v0.3.0
 
 The [0.4.0 release](https://github.com/sysadminanywhere/sddp/releases/tag/v0.4.0) adds contract comparison and explicit versioning on re-import, plus request serialization for the tested Stripe Customers and GitLab Issues operations.
 
-The [0.5.0 pilot](https://github.com/sysadminanywhere/sddp/releases/tag/v0.5.0) adds versioned REST Java artifacts, an offline installation kit, and an AsyncAPI 3.0.0 importer and Java generator for the Kafka Orders scenario. Download the REST Maven ZIP from the project’s Build tab and import AsyncAPI JSON from the service page. The Kafka pilot covers flat JSON payloads on a plaintext broker in an isolated test network. See the [isolated installation guide](docs/AIRGAP.md).
+The [0.5.1 pilot](https://github.com/sysadminanywhere/sddp/tree/v0.5.1) adds versioned REST Java artifacts, an offline installation kit, and an AsyncAPI 3.0.0 importer and Java generator for the Kafka Orders scenario. Download the REST Maven ZIP from the project’s Build tab and import AsyncAPI JSON from the service page. The Kafka pilot covers flat JSON payloads on a plaintext broker in an isolated test network. See the [isolated installation guide](docs/AIRGAP.md).
 
 ### Core features
 - ✅ Project creation, viewing, listing, and deletion, plus CRUD for services, API operations, connections, and environments
