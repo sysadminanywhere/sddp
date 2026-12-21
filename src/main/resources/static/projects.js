@@ -128,15 +128,23 @@
       prompt.elements.allowRemote.required=provider.mode==='REMOTE';
     }).catch(()=>{});
 
-    prompt.addEventListener('submit',async event=>{
+    prompt.addEventListener('submit',event=>{
       event.preventDefault();
-      if (generate.disabled) return;
+      generatePreview('');
+    });
+    async function generatePreview(clarification) {
+      if (generate.disabled || !prompt.reportValidity()) return;
       generate.disabled=true;
       preview.replaceChildren();
       message.textContent='';
       try {
         const proposal=await post('/preview',{prompt:prompt.elements.prompt.value,
-          allowRemote:prompt.elements.allowRemote.checked});
+          allowRemote:prompt.elements.allowRemote.checked,clarification});
+        if (proposal.questions) {
+          generate.disabled=false;
+          window.SDDP.designFields.ask(preview,proposal.questions,clarification,generatePreview);
+          return;
+        }
         const form=document.createElement('form');
         form.className='form section-gap';
         const fields=document.createElement('fieldset');
@@ -153,7 +161,8 @@
         }
         projectField('name','index.systemName','input',240);
         projectField('purpose','index.aiPurpose','textarea',2000);
-        window.SDDP.designFields.append(fields,proposal.integration);
+        window.SDDP.designFields.showEvidence(fields,proposal.evidence,'project');
+        window.SDDP.designFields.append(fields,proposal.integration,false,proposal.evidence);
         const confirmation=document.createElement('input');
         confirmation.type='checkbox';
         confirmation.required=true;
@@ -207,7 +216,7 @@
         message.textContent=error.message;
         generate.disabled=false;
       }
-    });
+    }
   }
 
   window.SDDP.onContextChange(render);

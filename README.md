@@ -102,6 +102,8 @@ Use the checkboxes in the RFC preview to accept or reject each service, the targ
 
 Open **Select project sources** before generating a preview to include up to three saved RFC revisions and three API contracts from the current project. SDDP uses the selected revision and the contract from the compared baseline. Source excerpts are limited to 4,000 characters each. With OIDC enabled, source selection requires project read access in addition to design access. Remote generation requires consent to send the selected excerpts.
 
+The preview shows sources and AI assumptions alongside each proposed element. A citation can refer to the request, the compared architecture, or a selected project source with its version. If the AI asks for missing details, answer the questions and select **Continue with clarification** to generate a new preview before staging or confirming it.
+
 To start a new project with AI, open **Projects → Design a project with AI**. Describe the project and its DEV integration, then review and edit the name, purpose, two services, REST contract and connection. Select the confirmation checkbox and click **Create project and draft RFC**. SDDP creates the project and opens a draft RFC with the proposal in its Change Set. Applying that Change Set after RFC approval adds the proposed architecture to DEV. With OIDC enabled, this action requires the platform administrator role.
 
 For local DEV with llama.cpp, place `qwen2.5-0.5b-instruct-q4_k_m.gguf` in the folder named by `SDDP_DEV_MODELS_DIR` and run `docker compose -f docker-compose.dev.yml -f docker-compose.dev-llama.yml up -d`. The app and model server share a network namespace and the model endpoint listens on loopback.

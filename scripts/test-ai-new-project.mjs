@@ -16,13 +16,19 @@ const proposal={
 };
 const prompt='Create a workspace for Orders and Billing';
 let calls=0;
+let clarify=false;
+const question='What is the main purpose of this project?';
 const fixture=createServer(async (req,res)=>{
   let raw='';
   for await (const chunk of req) raw+=chunk;
-  assert.equal(JSON.parse(raw).messages[1].content,prompt);
+  const context=JSON.parse(raw).messages[1].content;
+  assert.ok(context===prompt || context.startsWith(prompt+'\n\nRequester clarification:'));
+  const answer=clarify ? (context.includes('Capture invoices')
+    ? {...proposal,evidence:{project:{sourceIds:['prompt'],assumptions:['Project handles invoicing.']}}}
+    : {questions:[question]}) : proposal;
   calls++;
   res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
-    choices:[{message:{content:JSON.stringify(proposal)}}],
+    choices:[{message:{content:JSON.stringify(answer)}}],
   }));
 });
 await new Promise((ok,fail)=>fixture.once('error',fail).listen(Number(process.env.SDDP_TEST_AI_PORT ?? 18752),'127.0.0.1',ok));
@@ -80,7 +86,14 @@ try {
       await edit.getByLabel('System name',{exact:true}).waitFor();
       await page.getByRole('button',{name:'Discard project preview'}).click();
       assert.deepEqual(await api('/projects'),snapshot);
+      clarify=true;
       await generate.click();
+      await edit.getByText(question,{exact:true}).waitFor();
+      assert.equal(await create.count(),0);
+      assert.deepEqual(await api('/projects'),snapshot);
+      await edit.getByLabel('Your clarification',{exact:true}).fill('Capture invoices');
+      await edit.getByRole('button',{name:'Continue with clarification'}).click();
+      await edit.locator('[data-design-evidence="project"]').getByText(/Project handles invoicing/).waitFor();
       await edit.getByLabel('System name',{exact:true}).fill(edited.name);
       await edit.getByLabel('Project purpose',{exact:true}).fill(edited.purpose);
       await edit.getByLabel('Target service',{exact:true}).fill(edited.integration.targetService);
@@ -118,7 +131,7 @@ try {
   assert.deepEqual(await api(projectRoute+'/apis'),[]);
   assert.deepEqual((await api(projectRoute+'/topology?environment=DEV')).edges,[]);
   assert.deepEqual(await api(projectRoute+'/rfc-reviews?specification='+created.specificationId),[]);
-  assert.equal(calls,process.env.SDDP_TEST_BROWSER==='1' ? 3 : 1);
+  assert.equal(calls,process.env.SDDP_TEST_BROWSER==='1' ? 4 : 1);
   console.log('New project preview, explicit confirmation, rollback, access and RFC draft checks passed');
 } finally {
   fixture.closeAllConnections();

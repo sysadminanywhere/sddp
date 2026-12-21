@@ -15,6 +15,8 @@ const prompt='Orders must submit charges to Billing';
 let calls=0;
 let matchedProposal;
 let lastContext;
+let explainSources=false;
+const questions=['Which service initiates the charge?','Which fields must the request include?'];
 const fixture=createServer(async (req,res)=>{
   let raw='';
   for await (const chunk of req) raw+=chunk;
@@ -25,7 +27,16 @@ const fixture=createServer(async (req,res)=>{
     for (const id of [matchedProposal.sourceServiceId,matchedProposal.targetServiceId,
         matchedProposal.targetApiId,matchedProposal.connectionId]) assert.ok(context.includes(id));
   } else assert.equal(context,prompt);
-  const content=++calls===1 ? 'unusable' : JSON.stringify(matchedProposal ?? proposal);
+  let answer=matchedProposal ?? proposal;
+  if (explainSources) answer=context.includes('Requester clarification:')
+    ? {...answer,evidence:{
+      source:{sourceIds:['S1','invented'],assumptions:['Orders initiates each charge.']},
+      target:{sourceIds:['architecture'],assumptions:[]},
+      api:{sourceIds:['S2'],assumptions:['Reference is optional.']},
+      connection:{sourceIds:['prompt'],assumptions:['REST endpoint belongs to DEV.']},
+    }}
+    : {questions};
+  const content=++calls===1 ? 'unusable' : JSON.stringify(answer);
   res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content}}]}));
 });
 await new Promise((ok,fail)=>fixture.once('error',fail).listen(Number(process.env.SDDP_TEST_AI_PORT ?? 18752),'127.0.0.1',ok));
@@ -412,6 +423,14 @@ try {
   assert.ok(lastContext.includes('API contract '+createdVersion.id));
   assert.match(lastContext,/"reference"\s*:/);
   assert.ok(!lastContext.includes('API contract '+edge.targetApiId));
+  explainSources=true;
+  assert.deepEqual(await api(sourceRoute,selected,designer),{questions});
+  const clarification='Orders initiates the charge. The request requires an amount.';
+  const explained=await api(sourceRoute,{...selected,clarification},designer);
+  assert.deepEqual(explained.evidence.source.sources,[{kind:'RFC',id:sourceRfc.id,label:sourceRfc.title,version:'1'}]);
+  assert.deepEqual(explained.evidence.source.assumptions,['Orders initiates each charge.']);
+  assert.equal(explained.evidence.api.sources[0].id,createdVersion.id);
+  assert.ok(lastContext.includes(clarification));
   if (process.env.SDDP_TEST_BROWSER==='1') {
     const {chromium}=createRequire(import.meta.url)('playwright');
     const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
@@ -433,8 +452,17 @@ try {
       await contractOptions.selectOption(createdVersion.id);
       await page.getByLabel('Describe the two services and their interaction').fill(prompt);
       await page.getByRole('button',{name:'Generate design preview'}).click();
+      await page.getByText(questions[0],{exact:true}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Add design to Change Set'}).count(),0);
+      await page.getByLabel('Your clarification',{exact:true}).fill(clarification);
+      await page.getByRole('button',{name:'Continue with clarification'}).click();
       await page.getByRole('checkbox',{name:'Accept target API'}).waitFor();
-      assert.equal(calls,beforeSourceCalls+2);
+      assert.equal(calls,beforeSourceCalls+5);
+      await page.locator('[data-design-evidence="source"]').getByText(/Orders initiates each charge/).waitFor();
+      await page.locator('[data-design-evidence="source"]').getByText(new RegExp(sourceRfc.title)).waitFor();
+      await page.locator('[data-design-evidence="api"]').getByText(/Reference is optional/).waitFor();
+      await page.locator('[data-design-evidence="target"]').getByText(/Compared architecture/).waitFor();
+      await page.locator('[data-design-evidence="connection"]').getByText(/Request and clarifications/).waitFor();
       assert.ok(lastContext.includes('RFC '+sourceRfc.id+' revision 2'));
       assert.ok(lastContext.includes('## New revision of the source'));
       assert.ok(lastContext.includes('API contract '+createdVersion.id));

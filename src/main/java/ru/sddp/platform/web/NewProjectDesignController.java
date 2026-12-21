@@ -16,12 +16,14 @@ import ru.sddp.platform.api.ApiModels.CreateProjectRequest;
 import ru.sddp.platform.service.DevIntegrationDesigner;
 import ru.sddp.platform.service.ProjectService;
 import ru.sddp.platform.service.RfcAiProvider;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/api/v1/project-designs")
 @ConditionalOnProperty(name="sddp.specifications.enabled",havingValue="true")
 public class NewProjectDesignController {
-    public record Prompt(@NotBlank @Size(max=4000) String prompt, Boolean allowRemote) {}
+    public record Prompt(@NotBlank @Size(max=4000) String prompt, Boolean allowRemote,
+                         @Size(max=4000) String clarification) {}
     public record Confirmation(@NotNull @Valid DevIntegrationDesigner.NewProject proposal,
                                @NotNull @AssertTrue Boolean confirmed, Boolean russian) {}
     public record Created(UUID projectId,UUID specificationId,UUID changeSetId) {}
@@ -54,8 +56,8 @@ public class NewProjectDesignController {
     }
 
     @PostMapping("/preview")
-    public DevIntegrationDesigner.NewProject preview(@Valid @RequestBody Prompt input) {
-        return designer.suggestProject(input.prompt(),Boolean.TRUE.equals(input.allowRemote()));
+    public JsonNode preview(@Valid @RequestBody Prompt input) {
+        return designer.suggestProject(input.prompt(),Boolean.TRUE.equals(input.allowRemote()),input.clarification());
     }
 
     @PostMapping("/confirm")

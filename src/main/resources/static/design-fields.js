@@ -16,7 +16,63 @@
     ['connectionId','DEV connection UUID','UUID связи DEV'],
   ];
 
-  function append(form, design, matching=false) {
+  const evidenceFields={sourceService:'source',targetService:'target',apiName:'api',host:'connection'};
+
+  function showEvidence(container,evidence,role) {
+    const item=evidence?.[role];
+    const section=document.createElement('div');
+    section.dataset.designEvidence=role;
+    for (const [label,items,empty] of [
+      [tr('Sources','Источники'),(item?.sources ?? []).map(source=>{
+        if (source.kind==='PROMPT') return tr('Request and clarifications','Запрос и уточнения');
+        if (source.kind==='ARCHITECTURE') return tr('Compared architecture','Сравниваемая архитектура');
+        return (source.kind==='RFC' ? 'RFC ' : 'API ')+source.label+' · v'+source.version+' · '+source.id;
+      }),tr('None cited','Нет ссылок')],
+      [tr('AI assumptions','Допущения ИИ'),item?.assumptions ?? [],tr('None stated','Не указаны')],
+    ]) {
+      const line=document.createElement('p');
+      line.textContent=label+' · '+(items.length ? items.join(' · ') : empty);
+      section.append(line);
+    }
+    container.append(section);
+  }
+
+  function ask(container,questions,previous,continueWith) {
+    const form=document.createElement('form');
+    form.className='form';
+    const heading=document.createElement('h3');
+    heading.textContent=tr('Clarification needed','Нужно уточнение');
+    const list=document.createElement('ol');
+    for (const question of questions) {
+      const row=document.createElement('li');
+      row.textContent=question;
+      list.append(row);
+    }
+    const label=document.createElement('label');
+    const answer=document.createElement('textarea');
+    const prefix=[previous,questions.join('\n')].filter(Boolean).join('\n\n')+'\n';
+    answer.required=true;
+    answer.maxLength=Math.max(0,4000-prefix.length);
+    label.append(tr('Your clarification','Ваше уточнение'),answer);
+    const submit=document.createElement('button');
+    submit.textContent=tr('Continue with clarification','Продолжить с уточнением');
+    form.append(heading,list,label,submit);
+    if (!answer.maxLength) {
+      submit.disabled=true;
+      const help=document.createElement('p');
+      help.textContent=tr('Add the relevant details to the original request and generate a new preview.',
+        'Внесите нужные сведения в исходный запрос и подготовьте новый предпросмотр.');
+      form.append(help);
+    }
+    form.onsubmit=event=>{
+      event.preventDefault();
+      if (answer.value.trim()) continueWith(prefix+answer.value.trim());
+    };
+    container.replaceChildren(form);
+    answer.focus();
+  }
+
+  function append(form, design, matching=false, evidence) {
     for (const [name,en,ru,limit] of fields) {
       const label=document.createElement('label');
       const isSchema=name.endsWith('Schema');
@@ -32,6 +88,7 @@
       field.value=isSchema ? (design[name] ? JSON.stringify(design[name],null,2) : '') : (design[name] ?? '');
       label.append(tr(en,ru),field);
       form.append(label);
+      if (evidenceFields[name]) showEvidence(form,evidence,evidenceFields[name]);
     }
     if (matching) {
       const group=document.createElement('fieldset');
@@ -68,5 +125,5 @@
     return design;
   }
 
-  window.SDDP.designFields={append,read};
+  window.SDDP.designFields={append,read,showEvidence,ask};
 })();

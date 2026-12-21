@@ -320,7 +320,8 @@ public class ChangeSetController {
                                @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=4000)
                                String prompt, boolean allowRemote,
                                @jakarta.validation.constraints.Size(max=3) List<@NotNull @Valid DesignRfcSource> rfcs,
-                               @jakarta.validation.constraints.Size(max=3) List<@NotNull UUID> apiContracts) {}
+                               @jakarta.validation.constraints.Size(max=3) List<@NotNull UUID> apiContracts,
+                               @jakarta.validation.constraints.Size(max=4000) String clarification) {}
 
     public record DesignDraft(@jakarta.validation.constraints.Min(1) long revision,
                               @NotNull @Valid DevIntegrationDesigner.Design design,
@@ -335,7 +336,7 @@ public class ChangeSetController {
     }
 
     @PostMapping("/change-sets/{id}/design-preview")
-    public DevIntegrationDesigner.Design suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
+    public JsonNode suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
                                                          @Valid @RequestBody DesignPrompt input,Authentication auth) {
         var model=requireCurrentDesignDraft(projectId,id,input.revision());
         var rfcs=input.rfcs()==null ? List.<DesignRfcSource>of() : input.rfcs();
@@ -343,7 +344,7 @@ public class ChangeSetController {
         var policy=accessPolicy.getIfAvailable();
         if ((!rfcs.isEmpty() || !apis.isEmpty()) && policy!=null && !policy.hasPermission(auth,projectId.toString(),"read"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Read permission is required for design sources");
-        var sources=new ArrayList<String>();
+        var sources=new ArrayList<DevIntegrationDesigner.DesignSource>();
         for (var rfc : new LinkedHashSet<>(rfcs)) sources.add(designRfcSource(projectId,rfc));
         for (UUID apiId : new LinkedHashSet<>(apis)) {
             var api=model.path("apis").path(apiId.toString());
@@ -353,14 +354,16 @@ public class ChangeSetController {
                     "http_operation","event_operation")) {
                 if (api.hasNonNull(field)) contract.set(field,api.get(field));
             }
-            sources.add("API contract "+apiId+"\n"+contract.toPrettyString());
+            var reference=new DevIntegrationDesigner.SourceReference("API",apiId,api.path("name").asText(),
+                api.path("version").asText());
+            sources.add(new DevIntegrationDesigner.DesignSource(reference,"API contract "+apiId+"\n"+contract.toPrettyString()));
         }
-        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources);
+        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources,input.clarification());
         requireCurrentDesignDraft(projectId,id,input.revision());
         return proposal;
     }
 
-    private String designRfcSource(UUID projectId,DesignRfcSource source) {
+    private DevIntegrationDesigner.DesignSource designRfcSource(UUID projectId,DesignRfcSource source) {
         var rows=db.queryForList("""
             select s.title,r.document::text as document
             from specifications s join spec_revisions r on r.project_id=s.project_id and r.spec_id=s.id
@@ -373,7 +376,8 @@ public class ChangeSetController {
             context.append("\n\n").append(block.path("markdown").asText());
             if (context.length()>DevIntegrationDesigner.SOURCE_LIMIT) break;
         }
-        return context.toString();
+        return new DevIntegrationDesigner.DesignSource(new DevIntegrationDesigner.SourceReference(
+            "RFC",source.id(),(String)row.get("title"),Long.toString(source.revision())),context.toString());
     }
 
     @PostMapping("/change-sets/{id}/design-match")

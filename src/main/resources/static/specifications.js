@@ -1338,8 +1338,8 @@
     remote.type = 'checkbox';
     const consent = document.createElement('label');
     consent.className = 'inline';
-    consent.append(remote,tr('Allow sending this prompt, selected source excerpts and project object identifiers and names to remote AI',
-      'Разрешить отправку запроса, выбранных фрагментов источников, идентификаторов и имён объектов проекта удалённому ИИ'));
+    consent.append(remote,tr('Allow sending the request, clarifications, selected source excerpts and project object identifiers and names to remote AI',
+      'Разрешить отправку запроса, уточнений, выбранных фрагментов источников, идентификаторов и имён объектов проекта удалённому ИИ'));
     const sources=document.createElement('details');
     const sourceTitle=document.createElement('summary');
     sourceTitle.textContent=tr('Select project sources','Выбрать источники проекта');
@@ -1399,17 +1399,25 @@
       && !dirty && !saving && !loading && container.contains(section);
     const post = (path, body) => request(route+path,{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    form.onsubmit = async event => {
+    form.onsubmit = event => {
       event.preventDefault();
-      if (!current()) return;
+      generatePreview('');
+    };
+    async function generatePreview(clarification) {
+      if (!current() || generate.disabled || !form.reportValidity()) return;
       generate.disabled=true;
       preview.replaceChildren();
+      status.textContent='';
       try {
         const proposal=await (await post('/design-preview',{revision:activeSpec.version,
-          prompt:prompt.value,allowRemote:remote.checked,
+          prompt:prompt.value,allowRemote:remote.checked,clarification,
           rfcs:Array.from(rfcs.select.selectedOptions,option=>JSON.parse(option.value)),
           apiContracts:Array.from(contracts.select.selectedOptions,option=>option.value)})).json();
         if (!current()) return;
+        if (proposal.questions) {
+          window.SDDP.designFields.ask(preview,proposal.questions,clarification,generatePreview);
+          return;
+        }
         const edit=document.createElement('form');
         edit.className='form';
         const selection=document.createElement('fieldset');
@@ -1435,7 +1443,7 @@
           return {value,checkbox,fields};
         });
         edit.append(selection);
-        window.SDDP.designFields.append(edit,proposal,true);
+        window.SDDP.designFields.append(edit,proposal,true,proposal.evidence);
         const comparison=document.createElement('div');
         comparison.setAttribute('aria-live','polite');
         comparison.dataset.designMatches='';
@@ -1497,7 +1505,7 @@
         edit.elements.sourceService.focus();
       } catch(e) { status.textContent=e.message; }
       finally { generate.disabled=false; }
-    };
+    }
     section.append(heading,form,preview,status);
     container.append(section);
   }
