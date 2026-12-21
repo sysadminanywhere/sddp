@@ -18,6 +18,7 @@
   let projectLoad = 0;
   let activityLoad = 0;
   const stages = ['draft', 'review', 'apply', 'delivery'];
+  let overviewFeatures = null;
 
   function workspaceUrl(path, params = {}) {
     return path + '?' + new URLSearchParams({
@@ -33,6 +34,9 @@
 
   function renderActivity({ activeRfc, builds, deliveries }) {
     const empty = key => `<div class="empty-state">${t('project.overview.' + key)}</div>`;
+    const table = (columns, rows) => `<div class="project-table-scroll"><table class="project-table">
+      <thead><tr>${columns.map(column => `<th scope="col">${t('project.overview.column.' + column)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.join('')}</tbody></table></div>`;
     if (activeRfc) {
       const { stage, title, revision, accepted_decisions } = activeRfc;
       const step = { DRAFT: 0, CHANGES_REQUESTED: 0, IN_REVIEW: 1, APPROVED: 2, DELIVERY: 3 }[stage];
@@ -40,27 +44,25 @@
         <h3 class="project-rfc-title">${esc(title)} <span class="badge">v${esc(revision)}</span></h3>
         <ol class="project-rfc-steps" aria-label="${t('project.overview.stages')}">
           ${stages.map((name, index) => `<li${index === step ? ' aria-current="step"' : ''}
-            class="${index < step ? 'complete' : ''}">${t('project.overview.step.' + name)}</li>`).join('')}
+            class="${index < step ? 'complete' : ''}"><span class="project-step-marker" aria-hidden="true">${index < step ? '✓' : ''}</span>${t('project.overview.step.' + name)}</li>`).join('')}
         </ol>
-        <div class="project-rfc-action">
+        <div class="project-rfc-action${stage === 'IN_REVIEW' || stage === 'CHANGES_REQUESTED' ? ' needs-attention' : ''}">
           <span>${t('project.overview.next.' + stage, { count: accepted_decisions ?? 0 })}</span>
           <a class="button-link" href="${esc(reviewUrl(activeRfc))}">${t('project.overview.openRfc')}</a>
         </div>`;
-    } else byId('activeRfc').innerHTML = empty('noRfc');
-    byId('recentBuilds').innerHTML = builds.length ? `<ul class="project-activity-list">
-      ${builds.map(item => `<li>
-        <div><strong>${esc(item.client_name)}</strong><small>Maven ZIP · v${esc(item.version)}</small></div>
-        <time datetime="${esc(item.completed_at)}">${esc(fmtDate(item.completed_at))}</time>
-      </li>`).join('')}
-    </ul>` : empty('noBuilds');
-    const deliveryList = deliveries.length ? `<ul class="project-activity-list">
-      ${deliveries.map(item => `<li>
-        <div><a href="${esc(reviewUrl(item))}">${esc(item.title)}</a><small>${esc({
+    } else byId('activeRfc').innerHTML = empty(overviewFeatures?.specifications === false ? 'rfcDisabled' : 'noRfc');
+    byId('recentBuilds').innerHTML = builds.length ? table(['artifact', 'completed', 'status'], builds.map(item => `<tr>
+        <td><strong>${esc(item.client_name)}</strong><small>Maven ZIP · v${esc(item.version)}</small></td>
+        <td><time datetime="${esc(item.completed_at)}">${esc(fmtDate(item.completed_at))}</time></td>
+        <td><span class="badge ok">${t('project.overview.delivery.SUCCEEDED')}</span></td>
+      </tr>`)) : empty('noBuilds');
+    const deliveryList = deliveries.length ? table(['destination', 'rfc', 'status'], deliveries.map(item => `<tr>
+        <td><strong>${esc({
           GITHUB: 'GitHub', GITLAB: 'GitLab', JIRA: 'Jira', YOUTRACK: 'YouTrack',
-        }[item.kind] ?? item.kind)}</small></div>
-        <span class="badge ${item.status === 'SUCCEEDED' ? 'ok' : ''}">${t('project.overview.delivery.' + item.status)}</span>
-      </li>`).join('')}
-    </ul>` : empty('noDeliveries');
+        }[item.kind] ?? item.kind)}</strong></td>
+        <td><a href="${esc(reviewUrl(item))}">${esc(item.title)}</a></td>
+        <td><span class="badge ${item.status === 'SUCCEEDED' ? 'ok' : ''}">${t('project.overview.delivery.' + item.status)}</span></td>
+      </tr>`)) : empty(overviewFeatures?.reviews === false ? 'deliveriesDisabled' : 'noDeliveries');
     byId('recentDeliveries').innerHTML = deliveryList;
     byId('deliveryList').innerHTML = deliveryList;
   }
@@ -148,11 +150,6 @@
       ? environments.map(environmentCard).join('')
       : `<div class="empty-state">${t('project.overview.emptyEnvironments')}</div>`;
     byId('projectTitle').textContent = project?.name || t('project.heading');
-    const protectedNote = isProtectedEnvironment(state.environment) ? t('project.subtitle.protected') : '';
-    byId('projectSubtitle').textContent = project
-      ? t('project.subtitle.created', { date: fmtDate(project.createdAt), environment: state.environment }) + protectedNote
-      : t('project.subtitle.select');
-    byId('breadcrumbProject').textContent = project?.name || t('project.breadcrumb');
     document.title = `${project?.name || t('project.breadcrumb')} · SDDP`;
   }
 
@@ -266,6 +263,7 @@
 
   async function loadProjectData() {
     const generation = ++projectLoad;
+    overviewFeatures = null;
     activityLoad++;
     activityMessage('loading');
     const specs = byId('specifications');
@@ -277,8 +275,9 @@
     byId('pluginSelect').value = '';
     byId('pluginHint').textContent = t('project.pluginHint');
     byId('reloadPlugins').disabled = true;
-    if (selected) api(projectBase() + '/features').then(response => {
+    const featuresReady = selected ? api(projectBase() + '/features').then(response => {
       if (generation !== projectLoad) return;
+      overviewFeatures = response;
       byId('generateCode').disabled = !response.build;
       byId('downloadArtifact').disabled = !response.build;
       byId('pluginSelect').disabled = !response.buildPlugins;
@@ -288,19 +287,15 @@
         specs.href = workspaceUrl('/specifications.html');
         specs.hidden = false;
       }
-      byId('overviewRfc').hidden = !response.specifications;
-      byId('overviewDeliveries').hidden = !response.reviews;
       document.querySelector('[data-tab="deliveries"]').hidden = !response.reviews;
       if (!response.reviews && selectedTab === 'deliveries') switchTab('overview');
     }).catch(() => {
       if (generation === projectLoad && selectedTab === 'deliveries') switchTab('overview');
-    });
+    }) : Promise.resolve();
     if (!requireProject()) {
       project = null; services = []; apis = []; environments = []; topology = { nodes: [], edges: [] };
       state.environments = [];
       byId('overviewGraph').hidden = true;
-      byId('overviewRfc').hidden = true;
-      byId('overviewDeliveries').hidden = true;
       document.querySelector('[data-tab="deliveries"]').hidden = true;
       renderActivity({ activeRfc: null, builds: [], deliveries: [] });
       renderAll();
@@ -325,6 +320,8 @@
       byId('overviewGraph').hidden = false;
       specs.href = workspaceUrl('/specifications.html');
       renderAll();
+      await featuresReady;
+      if (generation !== projectLoad) return;
       loadActivity();
       status(t('project.loaded', { name: project.name, services: services.length, connections: topology.edges.length, count: environments.length }));
     } catch (error) {

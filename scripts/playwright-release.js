@@ -20,6 +20,22 @@ async page => {
 
   const projectName = 'browser-project-' + Date.now();
   await projectReady();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const activeTheme = page.locator('html');
+  await page.getByRole('radio', { name: 'Dark', exact: true }).check();
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.reload();
+  expect(await activeTheme.getAttribute('data-theme') === 'dark', 'Dark theme was not retained after reload');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.getByRole('radio', { name: 'System', exact: true }).check();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  await page.getByRole('radio', { name: 'Light', exact: true }).check();
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  await projectReady();
   await page.getByRole('textbox', { name: 'System name' }).fill(projectName);
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/projects' && response.request().method() === 'POST'
@@ -153,6 +169,11 @@ async page => {
 
   const projectMenu = page.getByRole('navigation', { name: 'Project sections' });
   await projectMenu.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.locator('.project-topbar #environmentSelect').waitFor();
+  const projectSelector = page.locator('.project-topbar #projectSelect');
+  expect(await projectSelector.inputValue() === project.id, 'Project selector did not preserve the current project');
+  expect(await page.locator('body').evaluate(body => getComputedStyle(body).colorScheme) === 'light',
+    'Project workspace did not load its light theme');
   await page.locator('#recentBuilds').getByText('Maven ZIP · v2.1.0-rc1', { exact: true }).waitFor();
   const selectedEnvironment = page.locator('#environmentSelect');
   await selectedEnvironment.selectOption('DEV');

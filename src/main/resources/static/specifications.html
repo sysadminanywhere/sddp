@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="help.specificationsTitle">Specifications · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/flow/graph.css">
   <style>
@@ -14,12 +15,12 @@
     .rfc-cursor-mirror { position:absolute; left:0; top:0; display:block; box-sizing:border-box; white-space:pre-wrap; overflow-wrap:break-word; visibility:hidden }
     .rfc-remote-cursor { position:absolute; width:0; border-left:2px solid currentColor }
     .rfc-remote-cursor::before { content:''; position:absolute; width:5px; height:4px; background:currentColor }
-    #fields .tiptap { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
-    #fields .tiptap:focus { outline: 2px solid #5096e5 }
-    #fields td, #fields th { border:1px solid currentColor; padding:.25rem .6rem }
+    #fields .tiptap { padding: 1rem; border: 1px solid var(--border); background: var(--surface); border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
+    #fields .tiptap:focus { outline: 2px solid var(--accent) }
+    #fields td, #fields th { border:1px solid var(--border); padding:.25rem .6rem }
     #fields table { border-collapse:collapse }
     #fields pre { white-space:pre-wrap }
-    #fields .comparison { border-left:3px solid #5096e5; padding-left:1rem }
+    #fields .comparison { border-left:3px solid var(--accent); padding-left:1rem }
   </style>
 </head>
 <body data-page="specifications">

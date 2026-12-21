@@ -5,42 +5,35 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="project.title">Project · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/project.css">
 </head>
 <body data-page="project">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
-      <a href="/index.html" data-i18n="nav.projects">Projects</a>
-      <span class="breadcrumb-sep">/</span>
-      <span id="breadcrumbProject" data-i18n="project.breadcrumb">Project</span>
-    </nav>
-
-    <div class="page-head">
-      <div>
-        <h1 id="projectTitle" data-i18n="project.heading">Project</h1>
-        <p id="projectSubtitle" data-i18n="project.loading">Loading…</p>
-      </div>
-      <div class="page-actions">
-        <a id="overviewGraph" class="button-link secondary" data-i18n="project.overview.openGraph">Open graph</a>
-        <button id="reloadProject" class="secondary" type="button" data-i18n="project.refresh">Refresh</button>
-      </div>
-    </div>
-
     <div class="project-workspace">
     <nav class="project-menu" data-i18n-aria-label="project.menu">
-      <button type="button" class="tab" data-tab="overview" aria-current="page" data-i18n="project.tab.overview">Overview</button>
-      <button type="button" class="tab" data-tab="connections" data-i18n="project.tab.connections">Connections</button>
-      <button type="button" class="tab" data-tab="services" data-i18n="project.overview.catalog">Services and APIs</button>
-      <a id="specifications" class="tab" data-i18n="project.overview.rfcMenu" hidden>RFC and specifications</a>
-      <button type="button" class="tab" data-tab="build" data-i18n="project.tab.build">Build</button>
-      <button type="button" class="tab" data-tab="deliveries" data-i18n="project.overview.deliveries" hidden>Deliveries</button>
-      <button type="button" class="tab" data-tab="environments" data-i18n="project.tab.environments">Environments</button>
+      <button type="button" class="tab" data-tab="overview" aria-current="page"><span class="project-menu-icon" aria-hidden="true">⌂</span><span data-i18n="project.tab.overview">Overview</span></button>
+      <button type="button" class="tab" data-tab="connections"><span class="project-menu-icon" aria-hidden="true">◇</span><span data-i18n="project.tab.connections">Connections</span></button>
+      <button type="button" class="tab" data-tab="services"><span class="project-menu-icon" aria-hidden="true">‹›</span><span data-i18n="project.overview.catalog">Services and APIs</span></button>
+      <a id="specifications" class="tab" hidden><span class="project-menu-icon" aria-hidden="true">▤</span><span data-i18n="project.overview.rfcMenu">RFC and specifications</span></a>
+      <button type="button" class="tab" data-tab="build"><span class="project-menu-icon" aria-hidden="true">⬡</span><span data-i18n="project.tab.build">Build</span></button>
+      <button type="button" class="tab" data-tab="deliveries" hidden><span class="project-menu-icon" aria-hidden="true">⇥</span><span data-i18n="project.overview.deliveries">Deliveries</span></button>
+      <button type="button" class="tab" data-tab="environments"><span class="project-menu-icon" aria-hidden="true">⚙</span><span data-i18n="project.tab.environments">Environments</span></button>
+      <a id="help-link" class="tab project-menu-help" href="/help.html#catalog" data-i18n="help.title">Help</a>
+      <button id="reloadProject" class="tab" type="button" data-i18n="project.refresh">Refresh</button>
     </nav>
 
     <div class="project-content">
+    <div class="page-head project-heading">
+      <h1 id="projectTitle" data-i18n="project.heading">Project</h1>
+      <div class="page-actions">
+        <a id="overviewGraph" class="button-link secondary" data-i18n="project.overview.openGraph" hidden>Open graph</a>
+      </div>
+    </div>
     <section class="tab-panel" data-panel="overview">
-      <section id="overviewRfc" class="card section-gap" hidden>
+      <section id="overviewRfc" class="card section-gap">
         <div class="card-head"><h2 data-i18n="project.overview.activeRfc">Active RFC</h2></div>
         <div id="activeRfc" aria-live="polite"></div>
       </section>
@@ -52,12 +45,14 @@
           </div>
           <div id="recentBuilds" aria-live="polite"></div>
         </section>
-        <section id="overviewDeliveries" class="card" hidden>
+        <section id="overviewDeliveries" class="card">
           <div class="card-head"><h2 data-i18n="project.overview.recentDeliveries">Recent deliveries</h2></div>
           <div id="recentDeliveries" aria-live="polite"></div>
         </section>
       </div>
-      <div class="stat-grid">
+      <details class="project-composition">
+      <summary data-i18n="project.composition">Project composition</summary>
+      <div class="stat-grid section-gap">
         <article class="stat-card"><span data-i18n="project.stat.services">Services</span><strong id="statServices">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.connections">Connections in environment</span><strong id="statConnections">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.apis">API operations</span><strong id="statApis">0</strong></article>
@@ -75,6 +70,7 @@
         <p class="hint" data-i18n="project.overview.environmentsHint">An environment stores its own set of connections and connection settings. Switching the environment changes the Connections and Build sections.</p>
         <div id="overviewEnvironments" class="environment-grid section-gap"></div>
       </section>
+      </details>
     </section>
 
     <section class="tab-panel card" data-panel="deliveries" hidden>
@@ -228,6 +224,7 @@
     </section>
     </div>
     </div>
+    <output id="status" class="status project-status" role="status" aria-live="polite"></output>
   </main>
 
   <script src="/i18n.js"></script>

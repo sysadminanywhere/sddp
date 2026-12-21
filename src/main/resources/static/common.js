@@ -3,9 +3,6 @@
 
   const { t } = window.I18N;
 
-  const NAV = [
-    { page: 'projects', href: '/index.html', label: 'nav.projects' },
-  ];
   const helpTopics = {
     projects: 'projects', project: 'catalog', service: 'catalog', 'service-form': 'catalog', api: 'catalog',
     connection: 'graph', graph: 'graph', environment: 'graph', specifications: 'rfc',
@@ -295,33 +292,28 @@
     const shell = document.getElementById('app-shell');
     if (!shell) return;
     const page = document.body.dataset.page;
+    const projectContext = !['projects', 'help', 'settings'].includes(page);
     shell.innerHTML = `
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark">SD</span>
-          <div><strong>SDDP</strong><small>${t('shell.subtitle')}</small></div>
-        </div>
+      <header class="topbar${page === 'project' ? ' project-topbar' : ''}">
+        <a class="workspace-brand" href="/index.html" aria-label="SDDP · ${t('nav.projects')}">SDDP</a>
+        ${projectContext ? `
+          <select id="projectSelect" aria-label="${t('project.heading')}" disabled></select>
+          <select id="environmentSelect" aria-label="${t('shell.environment')}">${environmentOptions()}</select>
+        ` : ''}
         <nav class="main-nav" aria-label="${t('shell.mainNav')}">
-          ${NAV.map(item => `<a href="${item.href}"${item.page === page ? ' aria-current="page"' : ''}>${t(item.label)}</a>`).join('')}
-          <a id="help-link" href="/help.html${helpTopics[page] ? '#' + helpTopics[page] : ''}"${page === 'help' ? ' aria-current="page"' : ''}>${t('help.title')}</a>
+          ${!projectContext ? `<a href="/index.html"${page === 'projects' ? ' aria-current="page"' : ''}>${t('nav.projects')}</a>` : ''}
+          ${page !== 'project' ? `<a id="help-link" href="/help.html${helpTopics[page] ? '#' + helpTopics[page] : ''}"${page === 'help' ? ' aria-current="page"' : ''}>${t('help.title')}</a>` : ''}
+          <a href="/settings.html"${page === 'settings' ? ' aria-current="page"' : ''}>${t('settings.heading')}</a>
         </nav>
-        <label class="context-field language-field"><span>${t('shell.language')}</span>
-          <select id="languageSelect" aria-label="${t('shell.language')}">${languageOptions()}</select>
-        </label>
+        <select id="languageSelect" aria-label="${t('shell.language')}">${languageOptions()}</select>
       </header>
-      <div class="context-bar">
-        ${page !== 'projects' && page !== 'help'
-          ? `<label class="context-field"><span>${t('shell.environment')}</span><select id="environmentSelect" aria-label="${t('shell.environment')}">
-              ${environmentOptions()}
-            </select></label>`
-          : page === 'projects' ? `<span class="context-note">${t('shell.projectsHint')}</span>` : ''}
-        <output id="status" class="status" role="status" aria-live="polite"></output>
-      </div>`;
+      ${page !== 'project' ? '<output id="status" class="status shell-status" role="status" aria-live="polite"></output>' : ''}`;
     document.getElementById('languageSelect')?.addEventListener('change', event => window.I18N.setLanguage(event.target.value));
   }
 
   function bindControls() {
     document.getElementById('environmentSelect')?.addEventListener('change', event => setEnvironment(event.target.value));
+    document.getElementById('projectSelect')?.addEventListener('change', event => location.assign(projectUrl(event.target.value)));
   }
 
   function notify() {
@@ -341,6 +333,8 @@
 
   function setProject(projectId, options = {}) {
     state.projectId = projectId || '';
+    const select = document.getElementById('projectSelect');
+    if (select) select.value = state.projectId;
     write('sddp.projectId', state.projectId);
     syncUrl();
     if (options.notify !== false) notify();
@@ -362,6 +356,12 @@
     state.projects = await api('/api/v1/projects');
     if (!state.projects.some(project => project.id === state.projectId)) {
       setProject(state.projects[0]?.id || '', { notify: false });
+    }
+    const select = document.getElementById('projectSelect');
+    if (select) {
+      select.replaceChildren(...state.projects.map(item => new Option(item.name, item.id)));
+      select.disabled = !state.projects.length;
+      select.value = state.projectId;
     }
     return state.projects;
   }

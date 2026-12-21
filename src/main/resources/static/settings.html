@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="settings.title">Settings · SDDP</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body data-page="settings">
+  <div id="app-shell"></div>
+  <main class="page">
+    <div class="page-head"><h1 data-i18n="settings.heading">Settings</h1></div>
+    <section class="card settings-card">
+      <fieldset id="themeOptions" class="theme-options" aria-describedby="themeDescription">
+        <legend data-i18n="settings.appearance">Appearance</legend>
+        <p id="themeDescription" class="hint" data-i18n="settings.description">Choose a theme for all pages in this browser.</p>
+        <div class="theme-grid">
+          <label class="theme-option">
+            <input type="radio" name="theme" value="light" checked>
+            <span class="theme-preview preview-light" aria-hidden="true"></span>
+            <span data-i18n="settings.light">Light</span>
+          </label>
+          <label class="theme-option">
+            <input type="radio" name="theme" value="dark">
+            <span class="theme-preview preview-dark" aria-hidden="true"></span>
+            <span data-i18n="settings.dark">Dark</span>
+          </label>
+          <label class="theme-option">
+            <input type="radio" name="theme" value="system">
+            <span class="theme-preview preview-system" aria-hidden="true"></span>
+            <span data-i18n="settings.system">System</span>
+          </label>
+        </div>
+      </fieldset>
+    </section>
+  </main>
+  <script src="/i18n.js"></script>
+  <script src="/common.js"></script>
+  <script src="/settings.js"></script>
+</body>
+</html>

@@ -30,7 +30,9 @@ export async function mountHelp({ page, topic, subject, projectsLoaded, read, wr
     const description = document.createElement('p');
     description.textContent = t('help.' + topic + '.hint');
     hint.append(summary, description, link(t('help.read'), '/help.html#' + topic));
-    heading?.after(hint);
+    if (page === 'project' && document.querySelector('.project-menu')) {
+      document.querySelector('.project-menu').append(hint);
+    } else heading?.after(hint);
   }
 
   const completionKey = 'sddp.tour.v1.' + (subject ? 'oidc.' + subject : 'local');
