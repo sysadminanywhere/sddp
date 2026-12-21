@@ -139,16 +139,39 @@ public class TopologyWriteService {
             apiLabel(plan.target()), connection.getTransportType(), plan.settings(), plan.mapping());
     }
 
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewDesignRebind(UUID projectId,UUID connectionId,UUID previousApiId,UUID nextApiId,
+                                             ServiceApi draft,JsonNode settings) {
+        var connection=requireConnection(projectId,connectionId);
+        var previous=expectedTarget(connection,previousApiId);
+        var next=plannedApi(nextApiId,connection.getTarget().getId(),"Target",
+            draft==null ? java.util.Map.of() : java.util.Map.of(nextApiId,draft));
+        var plan=planRebind(connection,previous,next,null,settings);
+        return new ApiModels.Edge(connectionId,connection.getSource().getId(),connection.getTarget().getId(),
+            apiId(connection.getSourceApi()),nextApiId,apiLabel(connection.getSourceApi()),apiLabel(next),
+            connection.getTransportType(),plan.settings(),plan.mapping());
+    }
+
     private RebindPlan planRebind(TopologyConnection connection, TopologyRequests.RebindTargetVersionRequest request) {
+        var previous=expectedTarget(connection,request.expectedTargetApiId());
+        var next = requireApi(request.targetApiId(), connection.getTarget().getId(), "Target");
+        return planRebind(connection,previous,next,request.mappingRules(),null);
+    }
+
+    private ServiceApi expectedTarget(TopologyConnection connection,UUID expected) {
         var previous = connection.getTargetApi();
-        if (previous == null || !previous.getId().equals(request.expectedTargetApiId())) {
+        if (previous == null || !previous.getId().equals(expected)) {
             throw new CompatibilityViolationException("The connection target changed. Reload the connection and retry.");
         }
-        var next = requireApi(request.targetApiId(), connection.getTarget().getId(), "Target");
+        return previous;
+    }
+
+    private RebindPlan planRebind(TopologyConnection connection,ServiceApi previous,ServiceApi next,
+                                 JsonNode requestedMapping,JsonNode requestedSettings) {
         if (!previous.getName().equals(next.getName()) || previous.getPattern() != next.getPattern()) {
             throw new CompatibilityViolationException("Choose another version of the same target operation");
         }
-        JsonNode mapping = request.mappingRules() == null ? connection.getMappingRules() : request.mappingRules();
+        JsonNode mapping=requestedMapping==null ? connection.getMappingRules() : requestedMapping;
         JsonNode sourceSchema = connection.getSourceApi() == null ? null : connection.getSourceApi().getRequestSchema();
         connectionValidator.validateVersionMapping(previous.getRequestSchema(), sourceSchema, next.getRequestSchema(), mapping);
         if (mapping != null && !mapping.isNull()) {
@@ -160,7 +183,9 @@ public class TopologyWriteService {
             normalized.put("target_api", apiLabel(next));
             mapping = normalized;
         }
-        JsonNode settings = rebindSettings(connection, previous, next);
+        JsonNode settings=requestedSettings==null ? rebindSettings(connection,previous,next) : requestedSettings;
+        if (requestedSettings!=null && "REST".equals(connection.getTransportType()) && next.getHttpOperation()!=null)
+            validateRebindEndpoint(next,settings.path("target_endpoint").asText());
         validateTransport(connection.getEnvironment(), connection.getTransportType(), settings, mapping);
         return new RebindPlan(next, settings, mapping);
     }
@@ -172,10 +197,13 @@ public class TopologyWriteService {
         if (previous.getHttpOperation() != null && endpoint.equals(previous.getHttpOperation().path())) {
             return ((ObjectNode) settings.deepCopy()).put("target_endpoint", "/");
         }
-        if (!"/".equals(endpoint) && !HttpOperation.placeholders(endpoint).equals(HttpOperation.placeholders(next.getHttpOperation().path()))) {
-            throw new CompatibilityViolationException("The custom endpoint needs the new operation's path parameters");
-        }
+        validateRebindEndpoint(next,endpoint);
         return settings;
+    }
+
+    private void validateRebindEndpoint(ServiceApi next,String endpoint) {
+        if (!"/".equals(endpoint) && !HttpOperation.placeholders(endpoint).equals(HttpOperation.placeholders(next.getHttpOperation().path())))
+            throw new CompatibilityViolationException("The custom endpoint needs the new operation's path parameters");
     }
 
     @Transactional

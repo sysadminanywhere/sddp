@@ -35,9 +35,9 @@ try {
     return (await (await fetch(new URL('/fixture-token?'+query,issuer))).json()).token;
   }
   const admin=await token('design-admin');
-  async function api(route,body,access=admin,expected=200,headers={}) {
+  async function api(route,body,access=admin,expected=200,headers={},method=body===undefined?'GET':'POST') {
     const response=await fetch(new URL('/api/v1/projects'+route,origin),{
-      method:body===undefined?'GET':'POST',
+      method,
       headers:{Authorization:'Bearer '+access,'Content-Type':'application/json',...headers},
       body:body===undefined?undefined:JSON.stringify(body),
     });
@@ -281,7 +281,105 @@ try {
   assert.ok(afterApis.some(api=>api.serviceId===afterServices.find(service=>service.name==='Ledger').id));
   assert.deepEqual((await api(base+'/topology?environment=DEV')).edges,priorDev);
   assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
-  console.log('AI DEV design preview, edited draft, permissions, approval and atomic application passed');
+
+  const devEnvironment=(await api(base+'/environments')).find(environment=>environment.code==='DEV');
+  await api(base+'/connections/'+edge.id+'/mapping',{mappingRules:{target_api:'charge v1',
+    transformations:[{type:'HARDCODED_VALUE',to:'$.amount',value:100}]}},admin,200,{},'PUT');
+  await api(base+'/environments/'+devEnvironment.id,{name:devEnvironment.name,isProtected:true},admin,200,{},'PUT');
+  const existingContracts=await api(base+'/apis');
+  const evolutionRfc=await api(base+'/specifications',{title:'Add compatible API version and rebind DEV'});
+  const evolutionSet=await api(base+'/specifications/'+evolutionRfc.id+'/change-sets?version=1',{});
+  const evolutionRoute=base+'/change-sets/'+evolutionSet.id;
+  const version={...matched,apiVersion:'2',requestSchema:{type:'object',
+    properties:{...matched.requestSchema.properties,reference:{type:'string'}}}};
+  matchedProposal=version;
+  const checkVersion=design=>api(evolutionRoute+'/design-match',{revision:1,design},designer);
+  const required={...version,requestSchema:{...version.requestSchema,required:['reference']}};
+  assert.equal((await checkVersion(required))[2].reason,'API_INCOMPATIBLE');
+  await api(evolutionRoute+'/design',{revision:1,design:required},designer,409);
+  const missingMappingField={...version,requestSchema:{type:'object',properties:{reference:{type:'string'}}}};
+  assert.equal((await checkVersion(missingMappingField))[3].reason,'REBIND_INCOMPATIBLE');
+  await api(evolutionRoute+'/design',{revision:1,design:missingMappingField},designer,409);
+  const comparison=await checkVersion(version);
+  assert.deepEqual(comparison.map(item=>item.kind),['REUSE','REUSE','UPDATE','UPDATE']);
+  assert.equal(comparison[2].before.apiVersion,'1');
+  assert.equal(comparison[2].after.apiVersion,'2');
+  assert.equal(comparison[3].before.targetApi,'charge v1');
+  assert.equal(comparison[3].after.targetApi,'charge v2');
+  if (process.env.SDDP_TEST_BROWSER==='1') {
+    const {chromium}=createRequire(import.meta.url)('playwright');
+    const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+    try {
+      const page=await browser.newPage({baseURL:origin.origin});
+      page.setDefaultTimeout(12_000);
+      await page.goto('/oauth2/authorization/sddp');
+      await page.goto('/specifications.html?'+new URLSearchParams({projectId:project,specification:evolutionRfc.id}));
+      await page.locator('#architecture').click();
+      await page.locator('#compare').click();
+      await page.getByText('Design a DEV integration with AI',{exact:true}).click();
+      await page.getByLabel('Describe the two services and their interaction').fill(prompt);
+      await page.getByRole('button',{name:'Generate design preview'}).click();
+      const results=page.locator('[data-design-matches]');
+      await results.getByText('Target API · charge v1 → charge v2',{exact:true}).waitFor();
+      await results.getByText('API version and schema changes',{exact:true}).click();
+      await results.getByText('v1 → v2',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Add design to Change Set'}).click();
+      await page.locator('[data-change-summary]').getByText('Target API · charge v1 → charge v2',{exact:true}).waitFor();
+    } finally {
+      await browser.close();
+    }
+  } else {
+    await api(evolutionRoute+'/design',{revision:1,design:version},designer);
+  }
+  const [versionOperation]=(await api(evolutionRoute+'/preview')).proposals;
+  assert.equal(versionOperation.id,edge.id);
+  assert.equal(versionOperation.versionDraft.version,'2');
+  assert.equal(versionOperation.mappingRules.target_api,'charge v2');
+  const duplicateVersion={connectionId:randomUUID(),version:{serviceId:edge.target,apiId:edge.targetApiId,
+    request:{version:'2',pattern:'REQUEST_RESPONSE',requestSchema:version.requestSchema,responseSchema:version.responseSchema}}};
+  await api(evolutionRoute+'/operations',duplicateVersion,designer,409);
+  const evolutionReview=await api(base+'/rfc-reviews',{specification:evolutionRfc.id,revision:1,
+    changeSet:evolutionSet.id,environment:'DEV'},admin,201);
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']])
+    await api(base+'/rfc-reviews/'+evolutionReview.id+'/decisions',{role,accepted:true,reason:'Reviewed'},
+      await token(role,project,permission));
+  const applyVersion=base+'/rfc-reviews/'+evolutionReview.id+'/apply';
+  const refused=await api(applyVersion,{},designer,409);
+  assert.match(refused.detail,/X-SDDP-Confirm-Protected/);
+  assert.deepEqual(await api(base+'/apis'),existingContracts);
+  assert.equal((await api(base+'/topology?environment=DEV')).edges.find(item=>item.id===edge.id).targetApiId,edge.targetApiId);
+  await api(applyVersion,{},designer,200,{'X-SDDP-Confirm-Protected':'true'});
+  const versioned=await api(base+'/apis');
+  const createdVersion=versioned.find(item=>item.serviceId===edge.target && item.version==='2');
+  assert.deepEqual(versioned.filter(item=>item.id!==createdVersion.id),existingContracts);
+  const rebound=(await api(base+'/topology?environment=DEV')).edges.find(item=>item.id===edge.id);
+  assert.equal(rebound.targetApiId,createdVersion.id);
+  assert.deepEqual(rebound.mappingRules,{target_api:'charge v2',
+    transformations:[{type:'HARDCODED_VALUE',to:'$.amount',value:100}]});
+  assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
+
+  const reuseRfc=await api(base+'/specifications',{title:'Rebind DEV to an existing version'});
+  const reuseSet=await api(base+'/specifications/'+reuseRfc.id+'/change-sets?version=1',{});
+  const reuseRoute=base+'/change-sets/'+reuseSet.id;
+  const reuse={revision:1,design:matched};
+  assert.deepEqual((await api(reuseRoute+'/design-match',reuse,designer)).map(item=>item.kind),
+    ['REUSE','REUSE','REUSE','UPDATE']);
+  await api(reuseRoute+'/design',reuse,designer);
+  const [reuseOperation]=(await api(reuseRoute+'/preview')).proposals;
+  assert.equal(reuseOperation.versionDraft,undefined);
+  assert.equal(reuseOperation.targetApiId,edge.targetApiId);
+  const reuseReview=await api(base+'/rfc-reviews',{specification:reuseRfc.id,revision:1,
+    changeSet:reuseSet.id,environment:'DEV'},admin,201);
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']])
+    await api(base+'/rfc-reviews/'+reuseReview.id+'/decisions',{role,accepted:true,reason:'Reviewed'},
+      await token(role,project,permission));
+  await api(base+'/rfc-reviews/'+reuseReview.id+'/apply',{},designer,200,{'X-SDDP-Confirm-Protected':'true'});
+  const revertedBinding=(await api(base+'/topology?environment=DEV')).edges.find(item=>item.id===edge.id);
+  assert.equal(revertedBinding.targetApiId,edge.targetApiId);
+  assert.equal(revertedBinding.mappingRules.target_api,'charge v1');
+  assert.deepEqual(await api(base+'/apis'),versioned);
+  assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
+  console.log('AI DEV design preview, selection, compatible API versions, protected apply and atomic application passed');
 } finally {
   fixture.closeAllConnections();
   fixture.close();

@@ -1253,10 +1253,19 @@
       CHOOSE_ID:tr('An object already exists. Confirm its UUID to reuse it.','Объект уже существует. Подтвердите его UUID для использования.'),
       SAME_SERVICE:tr('Source and target must differ.','Источник и получатель должны различаться.'),
       SERVICE_CHANGE:tr('The name differs from the catalog.','Имя отличается от указанного в каталоге.'),
-      API_CHANGE:tr('The name, version or schemas differ from the catalog.','Имя, версия или схемы отличаются от указанных в каталоге.'),
+      API_CHANGE:tr('Keep the API name and enter a new version to change its schemas.',
+        'Сохраните имя API и укажите новую версию, чтобы изменить схемы.'),
+      API_INCOMPATIBLE:tr('The proposed API version fails backward compatibility checks.',
+        'Предложенная версия API не проходит проверку обратной совместимости.'),
       API_OWNER_OR_PATTERN:tr('The API must be a request/response contract of the target service.','API должен быть контрактом запрос–ответ целевого сервиса.'),
       CONNECTION_SCOPE:tr('Only REST connections in DEV can be edited here.','Здесь можно изменить только REST-связи в DEV.'),
-      CONNECTION_BINDINGS:tr('The endpoints and target API must match the existing connection.','Конечные точки и целевой API должны совпадать с существующей связью.'),
+      CONNECTION_BINDINGS:tr('Keep both service endpoints and select an existing target API by UUID.',
+        'Сохраните оба сервиса и укажите UUID существующего целевого API.'),
+      CONNECTION_API_FAMILY:tr('Select another version of the same target API.','Выберите другую версию того же целевого API.'),
+      REQUIRES_COMPATIBLE_API:tr('Resolve the target API conflict before rebinding the connection.',
+        'Устраните конфликт целевого API перед перепривязкой связи.'),
+      REBIND_INCOMPATIBLE:tr('The API, mapping or endpoint is incompatible with the existing connection.',
+        'API, маппинг или путь несовместимы с существующей связью.'),
       AMBIGUOUS_CONNECTION:tr('Several connections match these settings. Specify a connection UUID.','Этим настройкам соответствуют несколько связей. Укажите UUID связи.'),
       DRAFT_OPERATION:tr('This Change Set already has a conflicting operation.','В наборе уже есть конфликтующее изменение.'),
       REQUIRES_TARGET:tr('Accept the target service to include its API.','Примите целевой сервис, чтобы включить его API.'),
@@ -1268,12 +1277,27 @@
       const row=document.createElement('li');
       const [role,idField]=roles[match.object];
       row.textContent=[kinds[match.kind],role,match.label,match.id,reasons[match.reason]].filter(Boolean).join(' · ');
-      if (match.kind==='UPDATE') {
+      if (match.kind==='UPDATE' && match.object==='api') {
+        const detail=document.createElement('details');
+        const title=document.createElement('summary');
+        title.textContent=tr('API version and schema changes','Изменения версии и схем API');
+        const versions=document.createElement('p');
+        versions.textContent='v'+match.before.apiVersion+' → v'+match.after.apiVersion;
+        const schemas=document.createElement('pre');
+        schemas.textContent=JSON.stringify({
+          [tr('Current','Текущая версия')]:match.before,
+          [tr('Proposed','Предложенная версия')]:match.after,
+        },null,2);
+        detail.append(title,versions,schemas);
+        row.append(detail);
+      }
+      if (match.kind==='UPDATE' && match.object==='connection') {
         const changes=document.createElement('ul');
-        for (const key of ['host','port','target_endpoint']) {
+        for (const key of ['host','port','target_endpoint','targetApi']) {
           if (match.before[key]===match.after[key]) continue;
           const item=document.createElement('li');
-          item.textContent=key+' · '+(match.before[key] ?? '—')+' → '+(match.after[key] ?? '—');
+          const label=key==='targetApi' ? tr('Target API','Целевой API') : key;
+          item.textContent=label+' · '+(match.before[key] ?? '—')+' → '+(match.after[key] ?? '—');
           changes.append(item);
         }
         row.append(changes);

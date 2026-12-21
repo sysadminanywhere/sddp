@@ -237,7 +237,7 @@ public class ChangeSetController {
                 checkReference(original,live,"apis",operation.get("object_id").toString());
             for (String field : List.of("source","target","serviceId"))
                 checkReference(original,live,"services",projection.path(field).asText(""));
-            for (String field : List.of("sourceApiId","targetApiId"))
+            for (String field : List.of("sourceApiId","targetApiId","baseApiId","previousTargetApiId"))
                 checkReference(original,live,"apis",projection.path(field).asText(""));
             checkReference(original,live,"apis",payload.path("apiId").asText(""));
             checkReference(original,live,"apis",payload.path("expectedTargetApiId").asText(""));
@@ -337,7 +337,7 @@ public class ChangeSetController {
     @PostMapping("/change-sets/{id}/design-match")
     public List<DevIntegrationDesigner.Match> matchDesign(@PathVariable UUID projectId,@PathVariable UUID id,
                                                           @Valid @RequestBody DesignDraft input) {
-        var matches=designer.match(requireCurrentDesignDraft(projectId,id,input.revision()),input.plan());
+        var matches=designer.match(projectId,requireCurrentDesignDraft(projectId,id,input.revision()),input.plan());
         var operations=db.queryForList("""
             select object_id,operation from change_operations where project_id=? and change_set_id=?
             """,projectId,id);
@@ -349,7 +349,10 @@ public class ChangeSetController {
                     || Objects.equals(match.id(),op.get("object_id"))))
                 || ("api".equals(match.object()) && Objects.equals(match.id(),op.get("object_id"))
                     && "DELETE_API_VERSION".equals(op.get("operation"))));
-            return occupied ? new DevIntegrationDesigner.Match(match.object(),DevIntegrationDesigner.MatchKind.CONFLICT,
+            boolean duplicateVersion="api".equals(match.object()) && match.kind()==DevIntegrationDesigner.MatchKind.UPDATE
+                && hasDraftVersion(projectId,id,input.design().targetServiceId(),input.design().apiName().trim(),
+                    input.design().apiVersion().trim());
+            return occupied || duplicateVersion ? new DevIntegrationDesigner.Match(match.object(),DevIntegrationDesigner.MatchKind.CONFLICT,
                 match.id(),match.label(),"DRAFT_OPERATION",null,null) : match;
         }).toList();
     }
@@ -413,11 +416,35 @@ public class ChangeSetController {
         }
         proposed.set("design",json.valueToTree(plan.design()));
         proposed.set("matches",json.valueToTree(projection.matches()));
+        var api=projection.api();
+        if (api!=null) {
+            UUID serviceId=api.getService().getId();
+            if (hasDraftVersion(projectId,id,serviceId,api.getName(),api.getVersion()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"This Change Set already proposes that API version");
+            proposed.set("versionDraft",json.valueToTree(new ru.sddp.platform.api.ApiModels.ServiceApiResponse(
+                projection.apiId(),serviceId,api.getName(),api.getVersion(),api.getDescription(),api.getPattern().name(),
+                api.getRequestSchema(),api.getResponseSchema(),null,api.getHttpOperation(),api.getEventOperation())));
+            if (plan.design().targetApiId()!=null)
+                proposed.put("baseApiId",plan.design().targetApiId().toString());
+        }
+        if (projection.edge()!=null && plan.design().connectionId()!=null) {
+            var oldTarget=model.path("connections").path(operation.toString()).path("target_api_id");
+            if (oldTarget.isTextual()) proposed.set("previousTargetApiId",oldTarget);
+        }
         if (db.update("""
             insert into change_operations(project_id,change_set_id,object_id,environment,operation,payload,proposed)
             values (?,?,?,'DEV','ADD_DEV_INTEGRATION',cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
             """,projectId,id,operation,json.writeValueAsString(plan),json.writeValueAsString(proposed))!=1)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"The Change Set already has a DEV design or an operation for this connection");
+    }
+
+    private boolean hasDraftVersion(UUID projectId,UUID id,UUID serviceId,String name,String version) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from change_operations o
+              cross join lateral (select coalesce(o.proposed->'versionDraft',o.proposed) as api) d
+              where o.project_id=? and o.change_set_id=? and o.operation in ('ADD_API_VERSION','ADD_DEV_INTEGRATION')
+                and d.api->>'serviceId'=? and d.api->>'name'=? and d.api->>'version'=?)
+            """,Boolean.class,projectId,id,serviceId.toString(),name,version));
     }
 
     @PostMapping("/change-sets/{id}/ai-operations")
@@ -697,6 +724,8 @@ public class ChangeSetController {
                 kind = "ADD_API_VERSION";
                 payload = op.version();
                 var api = plan(projectId,op.version());
+                if (hasDraftVersion(projectId,id,api.getService().getId(),api.getName(),api.getVersion()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"This Change Set already proposes that API version");
                 proposed = new ru.sddp.platform.api.ApiModels.ServiceApiResponse(key,api.getService().getId(),
                     api.getName(),api.getVersion(),api.getDescription(),api.getPattern().name(),
                     api.getRequestSchema(),api.getResponseSchema(),null,api.getHttpOperation(),api.getEventOperation());
@@ -746,6 +775,9 @@ public class ChangeSetController {
             union all
             select object_id,environment,proposed->>'sourceApiId',proposed->>'targetApiId'
             from operations where operation in ('ADD_CONNECTION','REBIND_TARGET','ADD_DEV_INTEGRATION')
+            union all
+            select object_id,environment,proposed->>'baseApiId',proposed->>'previousTargetApiId'
+            from operations where operation='ADD_DEV_INTEGRATION'
             """,projectId,id,projectId);
         for (var edge : consumers) {
             if ((edge.get("source") instanceof String source && deleted.contains(source))
@@ -976,10 +1008,10 @@ public class ChangeSetController {
                 }
             }
             for (var row : db.queryForList("""
-                select o.payload::text as payload,o.proposed::text as next,to_jsonb(a)::text as previous
-                from change_operations o join service_apis a on a.id=cast(o.payload->>'apiId' as uuid)
+                select o.payload::text as payload,coalesce(o.proposed->'versionDraft',o.proposed)::text as next,to_jsonb(a)::text as previous
+                from change_operations o join service_apis a on a.id=cast(coalesce(o.proposed->>'baseApiId',o.payload->>'apiId') as uuid)
                 join services s on s.id=a.service_id and s.project_id=o.project_id
-                where o.project_id=? and o.change_set_id=? and o.operation='ADD_API_VERSION'
+                where o.project_id=? and o.change_set_id=? and o.operation in ('ADD_API_VERSION','ADD_DEV_INTEGRATION')
                 order by o.object_id
                 """,projectId,id)) {
                 var previous=json.readTree((String)row.get("previous"));
