@@ -5,3 +5,4 @@ target/
 .env
 .playwright-cli/
 frontend/node_modules/
+/sddp-jira-cloud.env
