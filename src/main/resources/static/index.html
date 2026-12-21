@@ -7,26 +7,72 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/projects.css">
 </head>
 <body data-page="projects">
   <div id="app-shell"></div>
   <main class="page">
     <div class="page-head">
-      <div>
-        <h1 data-i18n="index.heading">Projects</h1>
-        <p data-i18n="index.intro">A project is an integration workspace. Services and connections live inside a project, and API descriptions belong to a specific service.</p>
-      </div>
+      <h1 data-i18n="index.heading">Projects</h1>
       <div class="page-actions">
-        <button id="refreshProjects" class="secondary" type="button" data-i18n="index.refresh">Refresh list</button>
+        <button id="openDesignProject" class="secondary" type="button" aria-haspopup="dialog" data-i18n="index.aiDesign" hidden>Design a project with AI</button>
+        <button id="openImportProject" class="secondary" type="button" aria-haspopup="dialog" data-i18n="index.importAction">Import snapshot</button>
+        <button id="openCreateProject" type="button" aria-haspopup="dialog" data-i18n="index.newProject">New project</button>
       </div>
     </div>
 
-    <details id="new-project-design" class="card section-gap" hidden>
-      <summary data-i18n="index.aiDesign">Design a project with AI</summary>
+    <section class="card project-directory" aria-label="Projects" data-i18n-aria-label="index.allProjects">
+      <div class="directory-toolbar">
+        <label class="directory-search">
+          <span data-i18n="index.search">Search projects</span>
+          <input id="projectSearch" type="search" data-i18n-placeholder="index.searchPlaceholder" autocomplete="off" maxlength="240">
+        </label>
+        <label>
+          <span data-i18n="index.sort">Sort by</span>
+          <select id="projectSort">
+            <option value="recent" data-i18n="index.sortRecent">Newest first</option>
+            <option value="name" data-i18n="index.sortName">Name, ascending</option>
+            <option value="oldest" data-i18n="index.sortOldest">Oldest first</option>
+          </select>
+        </label>
+        <button id="refreshProjects" class="secondary" type="button" data-i18n="index.refresh">Refresh list</button>
+      </div>
+      <div id="projectEmpty" class="empty-state" role="status" data-i18n="index.loading">Loading projects…</div>
+      <table id="projectTable" class="data-table directory-table" hidden>
+        <thead><tr>
+          <th scope="col" data-i18n="common.project">Project</th>
+          <th scope="col" class="directory-date" data-i18n="index.created">Created</th>
+          <th scope="col" class="directory-action" data-i18n="index.actions">Actions</th>
+        </tr></thead>
+        <tbody id="projectList"></tbody>
+      </table>
+      <div class="directory-footer">
+        <output id="projectCount" class="directory-count" aria-live="polite"></output>
+        <nav class="directory-pagination" id="projectPages" data-i18n-aria-label="index.pagination" hidden>
+          <button type="button" id="projectPrevious" class="secondary" data-i18n="index.previous">Previous</button>
+          <span id="projectPageNumber"></span>
+          <button type="button" id="projectNext" class="secondary" data-i18n="index.next">Next</button>
+        </nav>
+        <label class="directory-page-size">
+          <span data-i18n="index.pageSize">Rows per page</span>
+          <select id="projectPageSize">
+            <option value="20">20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <dialog id="new-project-design" class="card workspace-dialog workspace-dialog-wide" aria-labelledby="designProjectTitle">
+      <div class="card-head">
+        <h2 id="designProjectTitle" data-i18n="index.aiDesign">Design a project with AI</h2>
+        <button type="button" class="secondary" data-close-dialog data-i18n="common.close">Close</button>
+      </div>
       <form id="project-design-prompt" class="form section-gap">
         <label>
           <span data-i18n="index.aiPrompt">Describe the project and the integration you want to design</span>
-          <textarea name="prompt" maxlength="4000" required></textarea>
+          <textarea name="prompt" maxlength="4000" required autofocus></textarea>
         </label>
         <label id="project-design-remote" class="inline" hidden>
           <input type="checkbox" name="allowRemote">
@@ -36,38 +82,36 @@
       </form>
       <p id="project-design-status" class="hint section-gap" role="status"></p>
       <div id="project-design-preview"></div>
-    </details>
+    </dialog>
 
-    <div class="layout layout-2">
-      <section class="card">
-        <div class="card-head"><h2 data-i18n="index.newProject">New project</h2></div>
+    <dialog id="newProjectDialog" class="card workspace-dialog" aria-labelledby="createProjectTitle">
+        <div class="card-head">
+          <h2 id="createProjectTitle" data-i18n="index.newProject">New project</h2>
+          <button type="button" class="secondary" data-close-dialog data-i18n="common.close">Close</button>
+        </div>
         <form id="createProject" class="form">
           <label>
             <span data-i18n="index.systemName">System name</span>
-            <input id="projectName" name="projectName" placeholder="billing-platform" autocomplete="off" aria-describedby="project-name-help" required>
+            <input id="projectName" name="projectName" placeholder="billing-platform" autocomplete="off" aria-describedby="project-name-help" required autofocus>
           </label>
           <p class="hint" id="project-name-help" data-i18n-html="index.systemNameHint">The project name is unique and becomes <code>system_name</code> in the IR manifest.</p>
-          <div class="button-row"><button type="submit" data-i18n="index.createProject">Create project</button></div>
+          <p id="createProjectError" class="form-message" role="alert"></p>
+          <div class="button-row form-actions"><button type="submit" data-i18n="index.createProject">Create project</button></div>
         </form>
-      </section>
+    </dialog>
 
-      <section class="card">
-        <div class="card-head"><h2 data-i18n="index.importSnapshot">Import topology snapshot</h2></div>
-        <p class="hint" data-i18n="index.importHint">Upload a project JSON snapshot in format v1.</p>
+    <dialog id="importProjectDialog" class="card workspace-dialog" aria-labelledby="importProjectTitle">
+        <div class="card-head">
+          <h2 id="importProjectTitle" data-i18n="index.importSnapshot">Import topology snapshot</h2>
+          <button type="button" class="secondary" data-close-dialog data-i18n="common.close">Close</button>
+        </div>
+        <p class="hint" id="import-project-help" data-i18n="index.importHint">Upload a project JSON snapshot in format v1.</p>
         <label class="file-field">
           <span data-i18n="index.snapshotFile">Snapshot file</span>
-          <input id="importFile" type="file" accept="application/json">
+          <input id="importFile" type="file" accept="application/json,.json" aria-describedby="import-project-help">
         </label>
-      </section>
-    </div>
-
-    <section class="card section-gap">
-      <div class="card-head">
-        <h2 data-i18n="index.allProjects">All projects</h2>
-        <span id="projectCount" class="badge">0</span>
-      </div>
-      <div id="projectList" class="project-grid"></div>
-    </section>
+        <p id="importProjectMessage" class="form-message" role="status"></p>
+    </dialog>
   </main>
 
   <script src="/i18n.js"></script>

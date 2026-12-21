@@ -1,0 +1,80 @@
+.project-directory { padding: 0; }
+.directory-toolbar, .directory-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: var(--content-gap);
+  flex-wrap: wrap;
+  padding: var(--card-padding);
+}
+.directory-toolbar { border-bottom: 1px solid var(--border); }
+.directory-toolbar label { min-width: 0; }
+.directory-toolbar select { min-width: 144px; }
+.directory-search { flex: 1 1 280px; }
+.directory-toolbar button { min-height: var(--control-height); }
+.directory-table th { border-radius: 0; }
+.directory-table th, .directory-table td { padding-inline: var(--card-padding); }
+.directory-table td { min-width: 0; }
+.directory-table .directory-date { width: 23%; color: var(--muted); }
+.directory-table .directory-action { width: 1%; text-align: end; }
+.directory-project-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; }
+.directory-project-name a { font-size: 15px; font-weight: 650; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
+.directory-project-name a:hover { text-decoration: underline; }
+.directory-date-mobile { display: none; }
+.directory-menu { position: relative; }
+.directory-menu summary {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 34px;
+  margin-inline-start: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 19px;
+  line-height: 1;
+  list-style: none;
+  cursor: pointer;
+}
+.directory-menu summary::-webkit-details-marker { display: none; }
+.directory-menu[open] summary, .directory-menu summary:hover { background: var(--surface-2); }
+.directory-menu-panel {
+  position: absolute;
+  z-index: 5;
+  inset: auto 0 calc(100% + 6px) auto;
+  display: grid;
+  gap: 8px;
+  width: min(244px, calc(100vw - 42px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 6px 20px var(--dialog-overlay);
+  text-align: start;
+}
+.directory-table tr:first-child .directory-menu-panel { inset-block: calc(100% + 6px) auto; }
+.directory-menu-panel small { font-size: 12px; }
+.directory-menu-panel code { display: block; overflow-wrap: anywhere; user-select: all; }
+.directory-menu-panel button { text-align: start; }
+.directory-footer {
+  position: sticky;
+  z-index: 3;
+  bottom: 0;
+  align-items: center;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: var(--surface);
+}
+.directory-footer :is(output, nav, label) { color: var(--muted); font-size: 13px; }
+.directory-pagination, .directory-footer .directory-page-size { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+#projectEmpty { margin: var(--card-padding) var(--card-padding) 0; }
+
+@media (max-width: 620px) {
+  .directory-toolbar { gap: 10px; }
+  .directory-search { flex-basis: 100%; }
+  .directory-table .directory-date { display: none; }
+  .directory-date-mobile { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .directory-table th, .directory-table td { padding-inline: 12px; }
+  .directory-footer { justify-content: flex-start; }
+  .directory-count { flex-basis: 100%; }
+}

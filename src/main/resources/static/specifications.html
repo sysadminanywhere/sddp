@@ -32,31 +32,38 @@
       <a id="back"></a>
     </nav>
     <div class="page-head"><h1 id="heading"></h1></div>
-    <form class="card button-row" id="create">
-      <input id="title" maxlength="240" required>
-      <select id="template" aria-describedby="template-help"></select>
-      <button id="submit" disabled></button>
-    </form>
-    <p id="template-help" class="hint section-gap" data-i18n="help.template"></p>
-    <div id="list" class="button-row section-gap"></div>
-    <form id="knowledge-search" class="button-row section-gap">
-      <label id="knowledge-label" for="knowledge-query"></label>
-      <input id="knowledge-query" type="search" minlength="2" maxlength="120" required>
-      <select id="knowledge-mode" hidden></select>
-      <button id="knowledge-submit"></button>
-      <button id="knowledge-refresh" type="button" class="secondary" hidden></button>
-    </form>
-    <ul id="knowledge-results"></ul>
+    <section class="card rfc-library" aria-labelledby="rfcLibraryTitle">
+      <div class="card-head"><h2 id="rfcLibraryTitle" data-i18n="specifications.documents">Project specifications</h2></div>
+      <form class="rfc-create" id="create">
+        <label><span data-i18n="specifications.documentTitle">Specification title</span><input id="title" maxlength="240" required></label>
+        <label><span data-i18n="specifications.template">Template</span><select id="template" aria-describedby="template-help"></select></label>
+        <button id="submit" disabled></button>
+      </form>
+      <p id="template-help" class="hint" data-i18n="help.template"></p>
+      <div id="list" class="button-row section-gap"></div>
+      <form id="knowledge-search" class="section-gap">
+        <label id="knowledge-label" for="knowledge-query"></label>
+        <div class="rfc-search-fields">
+          <input id="knowledge-query" type="search" minlength="2" maxlength="120" required>
+          <select id="knowledge-mode" hidden></select>
+          <button id="knowledge-submit"></button>
+          <button id="knowledge-refresh" type="button" class="secondary" hidden></button>
+        </div>
+      </form>
+      <ul id="knowledge-results"></ul>
+    </section>
     <p id="feedback" role="status"></p>
-    <section id="workspace" class="card" hidden>
-      <div class="card-head"><h2 id="name"></h2><span id="document-status"></span><button class="secondary" id="export">Markdown ↓</button></div>
-      <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button></div>
-      <div class="button-row" role="tablist" aria-label="RFC">
-        <button type="button" id="specification-tab" role="tab" aria-controls="specification-panel"></button>
-        <button type="button" id="architecture" role="tab" aria-controls="architecture-panel"></button>
-        <button type="button" id="contracts-tab" role="tab" aria-controls="contracts-panel"></button>
-        <button type="button" id="changes-tab" role="tab" aria-controls="changes-panel"></button>
-        <button type="button" id="reviews-tab" role="tab" aria-controls="reviews-panel" hidden></button>
+    <section id="workspace" class="card section-gap" hidden>
+      <div class="card-head">
+        <div class="button-row"><h2 id="name"></h2><span id="document-status" class="badge"></span></div>
+        <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button><button class="secondary" id="export">Markdown ↓</button></div>
+      </div>
+      <div class="tabs" role="tablist" aria-label="RFC">
+        <button class="tab" type="button" id="specification-tab" role="tab" aria-controls="specification-panel"></button>
+        <button class="tab" type="button" id="architecture" role="tab" aria-controls="architecture-panel"></button>
+        <button class="tab" type="button" id="contracts-tab" role="tab" aria-controls="contracts-panel"></button>
+        <button class="tab" type="button" id="changes-tab" role="tab" aria-controls="changes-panel"></button>
+        <button class="tab" type="button" id="reviews-tab" role="tab" aria-controls="reviews-panel" hidden></button>
       </div>
       <div id="specification-panel" role="tabpanel" aria-labelledby="specification-tab">
       <p class="hint" id="notice" role="status"></p>

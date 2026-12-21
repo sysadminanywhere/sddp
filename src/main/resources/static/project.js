@@ -34,7 +34,7 @@
 
   function renderActivity({ activeRfc, builds, deliveries }) {
     const empty = key => `<div class="empty-state">${t('project.overview.' + key)}</div>`;
-    const table = (columns, rows) => `<div class="project-table-scroll"><table class="project-table">
+    const table = (columns, rows) => `<div class="table-scroll"><table class="data-table">
       <thead><tr>${columns.map(column => `<th scope="col">${t('project.overview.column.' + column)}</th>`).join('')}</tr></thead>
       <tbody>${rows.join('')}</tbody></table></div>`;
     if (activeRfc) {

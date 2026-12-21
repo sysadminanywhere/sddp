@@ -36,13 +36,21 @@ async page => {
   await page.getByRole('radio', { name: 'Light', exact: true }).check();
   await page.getByRole('link', { name: 'Projects', exact: true }).click();
   await projectReady();
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
   await page.getByRole('textbox', { name: 'System name' }).fill(projectName);
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/projects' && response.request().method() === 'POST'
   );
   await page.getByRole('button', { name: 'Create project' }).click();
   const project = await receiveJson(await created);
-  await page.getByRole('heading', { name: projectName }).waitFor();
+  await page.getByRole('link', { name: projectName, exact: true }).waitFor();
+  const searchProjects = page.getByRole('searchbox', { name: 'Search projects' });
+  await searchProjects.fill(project.id);
+  expect(await page.locator('#projectList tr').count() === 1, 'Search by project ID did not filter the directory');
+  await page.reload();
+  await projectReady();
+  expect(await searchProjects.inputValue() === project.id, 'Project search was not retained after reload');
+  await searchProjects.fill('');
 
   const base = '/api/v1/projects/' + project.id;
   const source = await post(base + '/services', { name: 'orders', serviceType: 'CORE' });

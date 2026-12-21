@@ -107,15 +107,6 @@ body[data-page="project"] .page { max-width: 1800px; padding: 0; }
 .project-rfc-action.needs-attention { background: var(--danger-soft); color: var(--danger); }
 .project-rfc-action .button-link { min-width: 112px; }
 
-.project-table-scroll { overflow-x: auto; }
-.project-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; }
-.project-table th, .project-table td { text-align: start; padding: 10px; vertical-align: middle; }
-.project-table th { background: var(--surface-2); color: var(--muted); font-size: 13px; }
-.project-table td { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.project-table small { display: block; color: var(--muted); }
-.project-table th:first-child { border-radius: 7px 0 0 7px; }
-.project-table th:last-child { border-radius: 0 7px 7px 0; }
-
 @media (max-width: 740px) {
   .project-workspace { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .project-menu {
