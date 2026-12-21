@@ -1352,8 +1352,8 @@
     const sourceTitle=document.createElement('summary');
     sourceTitle.textContent=tr('Select project sources','Выбрать источники проекта');
     const help=document.createElement('p');
-    help.textContent=tr('Optional. Select up to three saved RFC revisions and three API contracts from this project.',
-      'Необязательно. Выберите до трёх сохранённых ревизий RFC и трёх API-контрактов этого проекта.');
+    help.textContent=tr('Optional. Select up to three entries in each list. Connection sources come from the selected environment.',
+      'Необязательно. Выберите до трёх записей в каждом списке. Связи берутся из выбранного окружения.');
     function sourceList(id,title) {
       const field=document.createElement('div');
       const label=document.createElement('label');
@@ -1368,6 +1368,19 @@
     }
     const rfcs=sourceList('design-rfc-sources',tr('RFC sources','Источники RFC'));
     const contracts=sourceList('design-api-sources',tr('API contract sources','Источники API-контрактов'));
+    const knowledge=sourceList('design-knowledge-sources',tr('Glossary and standards sources','Термины глоссария и стандарты'));
+    const architecture=sourceList('design-graph-sources',tr('Service and connection sources','Сервисы и связи'));
+    const lookup=document.createElement('label');
+    const query=document.createElement('input');
+    query.type='search';
+    query.maxLength=120;
+    lookup.append(tr('Filter glossary and standards by title','Фильтр глоссария и стандартов по названию'),query);
+    const search=document.createElement('button');
+    search.type='button';
+    search.className='secondary';
+    search.textContent=tr('Find knowledge sources','Найти в базе знаний');
+    const knowledgeStatus=document.createElement('p');
+    knowledgeStatus.setAttribute('role','status');
     const sourceStatus=document.createElement('p');
     sourceStatus.setAttribute('role','status');
     for (const api of apis) {
@@ -1375,12 +1388,45 @@
       contracts.select.add(new Option(owner+' · '+api.name+' v'+api.version,api.id));
     }
     if (!apis.length) contracts.select.disabled=true;
-    sources.append(sourceTitle,help,rfcs.field,contracts.field,sourceStatus);
+    for (const node of graph.nodes)
+      architecture.select.add(new Option(tr('Service','Сервис')+' · '+node.name,JSON.stringify({kind:'SERVICE',id:node.id})));
+    for (const edge of graph.edges) {
+      const names=[edge.source,edge.target].map(id=>graph.nodes.find(node=>node.id===id)?.name ?? id);
+      architecture.select.add(new Option(tr('Connection','Связь')+' · '+names.join(' → ')+' · '+edge.id,
+        JSON.stringify({kind:'CONNECTION',id:edge.id})));
+    }
+    if (!architecture.select.options.length) architecture.select.disabled=true;
+    sources.append(sourceTitle,help,rfcs.field,contracts.field,architecture.field,lookup,search,knowledge.field,
+      knowledgeStatus,sourceStatus);
+    async function loadKnowledge() {
+      search.disabled=true;
+      try {
+        const items=await window.SDDP.api(projectBase()+'/knowledge?'+new URLSearchParams({q:query.value}));
+        const picked=Array.from(knowledge.select.selectedOptions);
+        const retained=new Map(picked.map(option=>[option.value,option]));
+        knowledge.select.replaceChildren(...picked);
+        for (const item of items) {
+          if (retained.has(item.slug)) continue;
+          const kind=item.kind==='STANDARD' ? tr('Standard','Стандарт') : tr('Glossary','Глоссарий');
+          knowledge.select.add(new Option(kind+' · '+item.title,item.slug));
+        }
+        knowledgeStatus.textContent=items.length ? '' : tr('No matching entries','Записи не найдены');
+      } catch(e) { knowledgeStatus.textContent=e.message; }
+      finally { search.disabled=false; }
+    }
+    search.onclick=loadKnowledge;
+    query.onkeydown=event=>{
+      if (event.key==='Enter') {
+        event.preventDefault();
+        if (!search.disabled) loadKnowledge();
+      }
+    };
     let loaded=false;
     sources.ontoggle=async ()=>{
       if (!sources.open || loaded) return;
       loaded=true;
       rfcs.select.disabled=true;
+      if (!search.disabled) loadKnowledge();
       try {
         const specs=await window.SDDP.api(projectBase()+'/specifications');
         for (const item of specs)
@@ -1392,7 +1438,7 @@
         sourceStatus.textContent=e.message;
       }
     };
-    for (const {select} of [rfcs,contracts]) select.onchange=()=>{
+    for (const {select} of [rfcs,contracts,knowledge,architecture]) select.onchange=()=>{
       select.setCustomValidity(select.selectedOptions.length<=3 ? '' :
         tr('Select up to three sources of this type.','Выберите не более трёх источников этого типа.'));
       select.reportValidity();
@@ -1420,7 +1466,9 @@
         const proposal=await (await post('/design-preview',{revision:activeSpec.version,
           prompt:prompt.value,allowRemote:remote.checked,clarification,environment,
           rfcs:Array.from(rfcs.select.selectedOptions,option=>JSON.parse(option.value)),
-          apiContracts:Array.from(contracts.select.selectedOptions,option=>option.value)})).json();
+          apiContracts:Array.from(contracts.select.selectedOptions,option=>option.value),
+          knowledgeEntries:Array.from(knowledge.select.selectedOptions,option=>option.value),
+          graphSources:Array.from(architecture.select.selectedOptions,option=>JSON.parse(option.value))})).json();
         if (!current()) return;
         if (proposal.questions) {
           window.SDDP.designFields.ask(preview,proposal.questions,clarification,generatePreview);

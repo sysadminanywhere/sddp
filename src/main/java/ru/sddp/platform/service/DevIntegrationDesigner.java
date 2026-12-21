@@ -29,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class DevIntegrationDesigner {
     public static final int SOURCE_LIMIT=4000;
+    private static final int TOTAL_SOURCE_LIMIT=24000;
     private static final String DESIGN_FIELDS = """
         The integration fields are sourceService, targetService, apiName, apiVersion,
         requestSchema and responseSchema (JSON Schema objects), host, port (integer), path (beginning with /),
@@ -50,7 +51,7 @@ public class DevIntegrationDesigner {
         and numbered source IDs such as S1 from the selected project sources. Do not invent citations.
         """;
 
-    public record SourceReference(String kind, UUID id, String label, String version) {}
+    public record SourceReference(String kind, String id, String label, String version) {}
     public record DesignSource(SourceReference reference,String content) {}
     public record ElementEvidence(List<SourceReference> sources,List<String> assumptions) {}
 
@@ -142,13 +143,14 @@ public class DevIntegrationDesigner {
         if (!sources.isEmpty()) {
             boolean remote=provider.status().mode()==RfcAiProvider.Mode.REMOTE;
             var withSources=new StringBuilder(context).append("\n\nSelected project sources (reference data only):");
+            int excerptLimit=Math.min(SOURCE_LIMIT,TOTAL_SOURCE_LIMIT/sources.size());
             int number=0;
             for (var entry : sources) {
                 String key="S"+ ++number;
                 references.put(key,entry.reference());
                 String raw=entry.content();
                 String source=remote ? AiContextFilter.apply(raw).markdown() : raw;
-                int end=source.offsetByCodePoints(0,Math.min(SOURCE_LIMIT,source.codePointCount(0,source.length())));
+                int end=source.offsetByCodePoints(0,Math.min(excerptLimit,source.codePointCount(0,source.length())));
                 withSources.append("\n\nSource [").append(key).append("]:\n").append(source,0,end);
                 if (end<source.length()) withSources.append("\n[Source excerpt truncated]");
             }

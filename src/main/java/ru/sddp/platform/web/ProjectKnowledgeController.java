@@ -23,6 +23,7 @@ public class ProjectKnowledgeController {
     public enum Kind { GLOSSARY, STANDARD }
     public enum SearchMode { TEXT, SEMANTIC }
     public record Entry(@NotNull Kind kind,@NotBlank @Size(max=240) String title,@NotBlank @Size(max=12000) String content) {}
+    public record SourceOption(String slug,Kind kind,String title) {}
     private final JdbcTemplate db;
     private final ProjectService projects;
     private final ProjectSemanticSearch semantic;
@@ -54,6 +55,19 @@ public class ProjectKnowledgeController {
             """,projectId,slug);
         if (rows.isEmpty()) throw new ResourceNotFoundException("Knowledge entry not found");
         return rows.getFirst();
+    }
+
+    @GetMapping
+    public List<SourceOption> sourceOptions(@PathVariable UUID projectId,@RequestParam(defaultValue="") String q) {
+        projects.require(projectId);
+        String query=q.strip();
+        if (query.length()>120) throw new IllegalArgumentException("Search text must be at most 120 characters");
+        return db.query("""
+            select slug,kind,title from project_knowledge
+            where project_id=? and strpos(lower(title),lower(?))>0
+            order by title,slug limit 40
+            """,(row,index)->new SourceOption(row.getString("slug"),Kind.valueOf(row.getString("kind")),
+                row.getString("title")),projectId,query);
     }
 
     @GetMapping("/search")

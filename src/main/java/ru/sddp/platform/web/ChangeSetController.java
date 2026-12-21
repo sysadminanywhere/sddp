@@ -315,6 +315,8 @@ public class ChangeSetController {
                                List<@NotNull @Valid Operation> operations) {}
 
     public record DesignRfcSource(@NotNull UUID id,@jakarta.validation.constraints.Min(1) long revision) {}
+    public enum DesignGraphKind { SERVICE, CONNECTION }
+    public record DesignGraphSource(@NotNull DesignGraphKind kind,@NotNull UUID id) {}
 
     public record DesignPrompt(@jakarta.validation.constraints.Min(1) long revision,
                                @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=4000)
@@ -322,7 +324,10 @@ public class ChangeSetController {
                                @jakarta.validation.constraints.Size(max=3) List<@NotNull @Valid DesignRfcSource> rfcs,
                                @jakarta.validation.constraints.Size(max=3) List<@NotNull UUID> apiContracts,
                                @jakarta.validation.constraints.Size(max=4000) String clarification,
-                               @jakarta.validation.constraints.Size(max=50) String environment) {}
+                               @jakarta.validation.constraints.Size(max=50) String environment,
+                               @jakarta.validation.constraints.Size(max=3) List<@NotNull @jakarta.validation.constraints.Pattern(
+                                   regexp="[a-z0-9][a-z0-9-]{0,79}") String> knowledgeEntries,
+                               @jakarta.validation.constraints.Size(max=3) List<@NotNull @Valid DesignGraphSource> graphSources) {}
 
     public record DesignDraft(@jakarta.validation.constraints.Min(1) long revision,
                               @NotNull @Valid DevIntegrationDesigner.Design design,
@@ -343,8 +348,11 @@ public class ChangeSetController {
         String environment=environments.require(projectId,input.environment()==null ? "DEV" : input.environment()).getCode();
         var rfcs=input.rfcs()==null ? List.<DesignRfcSource>of() : input.rfcs();
         var apis=input.apiContracts()==null ? List.<UUID>of() : input.apiContracts();
+        var knowledge=input.knowledgeEntries()==null ? List.<String>of() : input.knowledgeEntries();
+        var graph=input.graphSources()==null ? List.<DesignGraphSource>of() : input.graphSources();
         var policy=accessPolicy.getIfAvailable();
-        if ((!rfcs.isEmpty() || !apis.isEmpty()) && policy!=null && !policy.hasPermission(auth,projectId.toString(),"read"))
+        if ((!rfcs.isEmpty() || !apis.isEmpty() || !knowledge.isEmpty() || !graph.isEmpty())
+                && policy!=null && !policy.hasPermission(auth,projectId.toString(),"read"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Read permission is required for design sources");
         var sources=new ArrayList<DevIntegrationDesigner.DesignSource>();
         for (var rfc : new LinkedHashSet<>(rfcs)) sources.add(designRfcSource(projectId,rfc));
@@ -356,10 +364,12 @@ public class ChangeSetController {
                     "http_operation","event_operation")) {
                 if (api.hasNonNull(field)) contract.set(field,api.get(field));
             }
-            var reference=new DevIntegrationDesigner.SourceReference("API",apiId,api.path("name").asText(),
+            var reference=new DevIntegrationDesigner.SourceReference("API",apiId.toString(),api.path("name").asText(),
                 api.path("version").asText());
             sources.add(new DevIntegrationDesigner.DesignSource(reference,"API contract "+apiId+"\n"+contract.toPrettyString()));
         }
+        for (String slug : new LinkedHashSet<>(knowledge)) sources.add(designKnowledgeSource(projectId,slug));
+        for (var item : new LinkedHashSet<>(graph)) sources.add(designGraphSource(model,environment,item));
         var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources,input.clarification(),environment);
         requireCurrentDesignDraft(projectId,id,input.revision());
         return proposal;
@@ -379,7 +389,42 @@ public class ChangeSetController {
             if (context.length()>DevIntegrationDesigner.SOURCE_LIMIT) break;
         }
         return new DevIntegrationDesigner.DesignSource(new DevIntegrationDesigner.SourceReference(
-            "RFC",source.id(),(String)row.get("title"),Long.toString(source.revision())),context.toString());
+            "RFC",source.id().toString(),(String)row.get("title"),Long.toString(source.revision())),context.toString());
+    }
+
+    private DevIntegrationDesigner.DesignSource designKnowledgeSource(UUID projectId,String slug) {
+        var rows=db.queryForList("""
+            select kind,title,content from project_knowledge
+            where project_id=? and slug=? and kind in ('GLOSSARY','STANDARD')
+            """,projectId,slug);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Knowledge entry not found in the project");
+        var row=rows.getFirst();
+        String kind=(String)row.get("kind"), title=(String)row.get("title");
+        return new DevIntegrationDesigner.DesignSource(new DevIntegrationDesigner.SourceReference(kind,slug,title,null),
+            kind+" "+slug+"\n"+title+"\n\n"+row.get("content"));
+    }
+
+    private DevIntegrationDesigner.DesignSource designGraphSource(JsonNode model,String environment,DesignGraphSource source) {
+        String id=source.id().toString();
+        var services=model.path("services");
+        if (source.kind()==DesignGraphKind.SERVICE) {
+            var service=services.path(id);
+            if (service.isMissingNode()) throw new ResourceNotFoundException("Service not found in the project baseline");
+            String name=service.path("name").asText();
+            return new DevIntegrationDesigner.DesignSource(new DevIntegrationDesigner.SourceReference("SERVICE",id,name,null),
+                "Service "+id+"\n"+name+" · "+service.path("service_type").asText()+"\n"+service.path("description").asText(""));
+        }
+        var connection=model.path("connections").path(id);
+        if (!environment.equals(connection.path("environment").asText()))
+            throw new ResourceNotFoundException("Connection not found in the selected environment baseline");
+        String from=connection.path("source_service_id").asText();
+        String to=connection.path("target_service_id").asText();
+        String label=services.path(from).path("name").asText()+" → "+services.path(to).path("name").asText();
+        var summary=json.createObjectNode();
+        for (String field : List.of("source_service_id","target_service_id","source_api_id","target_api_id","transport_type"))
+            if (connection.hasNonNull(field)) summary.set(field,connection.get(field));
+        return new DevIntegrationDesigner.DesignSource(new DevIntegrationDesigner.SourceReference("CONNECTION",id,label,environment),
+            "Connection "+id+"\n"+label+" · "+environment+"\n"+summary.toPrettyString());
     }
 
     @PostMapping("/change-sets/{id}/design-match")

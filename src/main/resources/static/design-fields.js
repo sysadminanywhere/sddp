@@ -27,7 +27,10 @@
       [tr('Sources','Источники'),(item?.sources ?? []).map(source=>{
         if (source.kind==='PROMPT') return tr('Request and clarifications','Запрос и уточнения');
         if (source.kind==='ARCHITECTURE') return tr('Compared architecture','Сравниваемая архитектура');
-        return (source.kind==='RFC' ? 'RFC ' : 'API ')+source.label+' · v'+source.version+' · '+source.id;
+        const kinds={RFC:'RFC',API:'API',STANDARD:tr('Standard','Стандарт'),GLOSSARY:tr('Glossary','Глоссарий'),
+          SERVICE:tr('Service','Сервис'),CONNECTION:tr('Connection','Связь')};
+        const version=source.version && (source.kind==='CONNECTION' ? source.version : 'v'+source.version);
+        return [kinds[source.kind],source.label,version,source.id].filter(Boolean).join(' · ');
       }),tr('None cited','Нет ссылок')],
       [tr('AI assumptions','Допущения ИИ'),item?.assumptions ?? [],tr('None stated','Не указаны')],
     ]) {

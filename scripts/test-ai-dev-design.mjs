@@ -30,10 +30,10 @@ const fixture=createServer(async (req,res)=>{
   let answer=matchedProposal ?? proposal;
   if (explainSources) answer=context.includes('Requester clarification:')
     ? {...answer,evidence:{
-      source:{sourceIds:['S1','invented'],assumptions:['Orders initiates each charge.']},
-      target:{sourceIds:['architecture'],assumptions:[]},
+      source:{sourceIds:['S1','S3','S4','invented'],assumptions:['Orders initiates each charge.']},
+      target:{sourceIds:['architecture','S5'],assumptions:[]},
       api:{sourceIds:['S2'],assumptions:['Reference is optional.']},
-      connection:{sourceIds:['prompt'],assumptions:['REST endpoint belongs to DEV.']},
+      connection:{sourceIds:['prompt','S6'],assumptions:['REST endpoint belongs to DEV.']},
     }}
     : {questions};
   const content=++calls===1 ? 'unusable' : JSON.stringify(answer);
@@ -397,22 +397,39 @@ try {
   const designSet=await api(base+'/specifications/'+designRfc.id+'/change-sets?version=1',{});
   const sourceRoute=base+'/change-sets/'+designSet.id+'/design-preview';
   const sourceRfc=await api(base+'/specifications',{title:'Selected source '+randomUUID()});
-  const selected={...promptRequest,rfcs:[{id:sourceRfc.id,revision:1}],apiContracts:[createdVersion.id]};
+  await api(base+'/knowledge/payment-standard',{kind:'STANDARD',title:'Payment standard',
+    content:'Payments use integer minor currency units.'},admin,204,{},'PUT');
+  await api(base+'/knowledge/billing-term',{kind:'GLOSSARY',title:'Billing glossary',
+    content:'A charge is a request to debit an invoice.'},admin,204,{},'PUT');
+  const graphSources=[{kind:'SERVICE',id:edge.source},{kind:'CONNECTION',id:edge.id}];
+  const selected={...promptRequest,rfcs:[{id:sourceRfc.id,revision:1}],apiContracts:[createdVersion.id],
+    knowledgeEntries:['payment-standard','billing-term'],graphSources};
   const foreignProject=await api('',{name:'Foreign sources '+randomUUID()},admin,201);
   const foreignBase='/'+foreignProject.id;
+  await api(foreignBase+'/knowledge/foreign-standard',{kind:'STANDARD',title:'Foreign standard',content:'Foreign content.'},
+    admin,204,{},'PUT');
   const foreignRfc=await api(foreignBase+'/specifications',{title:'Foreign RFC'});
   const foreignService=await api(foreignBase+'/services',{name:'Foreign service',serviceType:'CORE'},admin,201);
   const foreignApi=await api(foreignBase+'/services/'+foreignService.id+'/apis',{
     name:'Foreign API',version:'1',pattern:'REQUEST_RESPONSE',requestSchema:{type:'object'},
   },admin,201);
   const beforeSourceCalls=calls;
-  await api(sourceRoute,selected,await token('design-without-read',project,'design',false),403);
+  const designOnly=await token('design-without-read',project,'design',false);
+  await api(base+'/knowledge',undefined,designOnly,403);
+  await api(sourceRoute,{...promptRequest,knowledgeEntries:['payment-standard']},designOnly,403);
+  await api(sourceRoute,{...promptRequest,graphSources},designOnly,403);
   await api(sourceRoute,selected,reader,403);
   await api(sourceRoute,{...selected,rfcs:[{id:foreignRfc.id,revision:1}]},admin,404);
   await api(sourceRoute,{...selected,apiContracts:[foreignApi.id]},admin,404);
   await api(sourceRoute,{...selected,rfcs:[{id:sourceRfc.id,revision:99}]},designer,404);
   await api(sourceRoute,{...selected,apiContracts:Array(4).fill(createdVersion.id)},designer,400);
+  await api(sourceRoute,{...selected,knowledgeEntries:['foreign-standard']},admin,404);
+  await api(sourceRoute,{...selected,knowledgeEntries:['../payment-standard']},designer,400);
+  await api(sourceRoute,{...selected,graphSources:[{kind:'SERVICE',id:foreignService.id}]},admin,404);
+  await api(sourceRoute,{...selected,graphSources:[{kind:'CONNECTION',id:prod.id}]},designer,404);
   assert.equal(calls,beforeSourceCalls);
+  assert.deepEqual(await api(base+'/knowledge?q=payment',undefined,designer),
+    [{slug:'payment-standard',kind:'STANDARD',title:'Payment standard'}]);
   const updatedSource=structuredClone(sourceRfc.document);
   updatedSource.blocks[0].markdown='## New revision of the source';
   await api(base+'/specifications/'+sourceRfc.id,updatedSource,admin,200,{'If-Match':'"'+sourceRfc.id+'-1"'},'PATCH');
@@ -423,11 +440,19 @@ try {
   assert.ok(lastContext.includes('API contract '+createdVersion.id));
   assert.match(lastContext,/"reference"\s*:/);
   assert.ok(!lastContext.includes('API contract '+edge.targetApiId));
+  assert.ok(lastContext.includes('Payments use integer minor currency units.'));
+  assert.ok(lastContext.includes('A charge is a request to debit an invoice.'));
+  assert.ok(lastContext.includes('Service '+edge.source));
+  assert.ok(lastContext.includes('Connection '+edge.id));
+  assert.ok(!lastContext.includes('connection_settings'));
   explainSources=true;
   assert.deepEqual(await api(sourceRoute,selected,designer),{questions});
   const clarification='Orders initiates the charge. The request requires an amount.';
   const explained=await api(sourceRoute,{...selected,clarification},designer);
-  assert.deepEqual(explained.evidence.source.sources,[{kind:'RFC',id:sourceRfc.id,label:sourceRfc.title,version:'1'}]);
+  assert.deepEqual(explained.evidence.source.sources.map(source=>[source.kind,source.id]),
+    [['RFC',sourceRfc.id],['STANDARD','payment-standard'],['GLOSSARY','billing-term']]);
+  assert.equal(explained.evidence.target.sources[1].id,edge.source);
+  assert.equal(explained.evidence.connection.sources[1].id,edge.id);
   assert.deepEqual(explained.evidence.source.assumptions,['Orders initiates each charge.']);
   assert.equal(explained.evidence.api.sources[0].id,createdVersion.id);
   assert.ok(lastContext.includes(clarification));
@@ -450,6 +475,10 @@ try {
       await contractOptions.locator('option[value="'+createdVersion.id+'"]').waitFor({state:'attached'});
       assert.equal(await contractOptions.locator('option').filter({hasText:'Foreign API'}).count(),0);
       await contractOptions.selectOption(createdVersion.id);
+      const knowledgeOptions=page.getByLabel('Glossary and standards sources',{exact:true});
+      await knowledgeOptions.selectOption(['payment-standard','billing-term']);
+      assert.equal(await knowledgeOptions.locator('option[value="foreign-standard"]').count(),0);
+      await page.getByLabel('Service and connection sources',{exact:true}).selectOption(graphSources.map(item=>JSON.stringify(item)));
       await page.getByLabel('Describe the two services and their interaction').fill(prompt);
       await page.getByRole('button',{name:'Generate design preview'}).click();
       await page.getByText(questions[0],{exact:true}).waitFor();
@@ -463,6 +492,8 @@ try {
       await page.locator('[data-design-evidence="api"]').getByText(/Reference is optional/).waitFor();
       await page.locator('[data-design-evidence="target"]').getByText(/Compared architecture/).waitFor();
       await page.locator('[data-design-evidence="connection"]').getByText(/Request and clarifications/).waitFor();
+      await page.locator('[data-design-evidence="source"]').getByText(/Payment standard/).waitFor();
+      await page.locator('[data-design-evidence="connection"]').getByText(new RegExp(edge.id)).waitFor();
       assert.ok(lastContext.includes('RFC '+sourceRfc.id+' revision 2'));
       assert.ok(lastContext.includes('## New revision of the source'));
       assert.ok(lastContext.includes('API contract '+createdVersion.id));
