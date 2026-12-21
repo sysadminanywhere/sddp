@@ -59,6 +59,8 @@ class SnapshotPostgresIntegrationTest extends SnapshotIntegrationTest {
     @Autowired IntermediateRepresentationBuilder ir;
     @Autowired CodeGenerationService codegen;
     @Autowired JavaArtifactService artifacts;
+    @Autowired ProjectOverviewService overview;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate overviewDb;
     private static final String SCHEMA = "snapshot_test_" + UUID.randomUUID().toString().replace("-", "");
     private static final String URL = Objects.requireNonNullElse(System.getenv("SddP_DB_URL"), "jdbc:postgresql://localhost:5432/sddp");
     private static final String USER = Objects.requireNonNullElse(System.getenv("SddP_DB_USERNAME"), "sddp");
@@ -72,6 +74,51 @@ class SnapshotPostgresIntegrationTest extends SnapshotIntegrationTest {
         properties.add("spring.datasource.url", () -> URL + (URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
         properties.add("spring.datasource.username", () -> USER);
         properties.add("spring.datasource.password", () -> PASSWORD);
+    }
+
+    @Test void projectOverviewTracksReviewAndDeliveryInTheirEnvironment() {
+        var project = projectService.create(new ApiModels.CreateProjectRequest("overview")).id();
+        var spec = UUID.randomUUID();
+        var baseline = UUID.randomUUID();
+        var change = UUID.randomUUID();
+        var review = UUID.randomUUID();
+        var plan = UUID.randomUUID();
+        overviewDb.update("insert into specifications(id, project_id, title, template_version) values (?, ?, 'Orders RFC', 'feature-rfc@1')", spec, project);
+        overviewDb.update("insert into spec_revisions(project_id, spec_id, version, author, document) values (?, ?, 1, 'test', '{}')", project, spec);
+        assertEquals("DRAFT", overview.summary(project, "DEV", true, true).activeRfc().get("stage"));
+        overviewDb.update("insert into architecture_revisions(project_id, id, digest, model) values (?, ?, 'baseline', '{}')", project, baseline);
+        overviewDb.update("insert into change_sets(project_id, id, spec_id, spec_version, base_id) values (?, ?, ?, 1, ?)", project, change, spec, baseline);
+        overviewDb.update("""
+            insert into rfc_reviews(id, project_id, specification_id, revision, change_set_id, environment,
+                candidate_hash, policy_version, status, submitted_by)
+            values (?, ?, ?, 1, ?, 'DEV', 'candidate', 'policy', 'IN_REVIEW', 'test')
+            """, review, project, spec, change);
+        var reviewing = overview.summary(project, "DEV", true, true);
+        assertEquals(review, reviewing.activeRfc().get("review_id"));
+        assertEquals("IN_REVIEW", reviewing.activeRfc().get("stage"));
+        assertNull(overview.summary(project, "PROD", true, true).activeRfc());
+
+        overviewDb.update("update rfc_reviews set status = 'APPROVED' where id = ?", review);
+        assertEquals("APPROVED", overview.summary(project, "DEV", true, true).activeRfc().get("stage"));
+        overviewDb.update("update rfc_reviews set applied_at = current_timestamp where id = ?", review);
+        overviewDb.update("""
+            insert into rfc_delivery_plans(id, project_id, review_id, digest, payload, confirmed_at)
+            values (?, ?, ?, 'plan', '{}', current_timestamp)
+            """, plan, project, review);
+        overviewDb.update("""
+            insert into rfc_delivery_actions(plan_id, action_no, marker, kind, payload, status)
+            values (?, 1, ?, 'JIRA', '{}', 'PENDING')
+            """, plan, review.toString());
+        var delivering = overview.summary(project, "DEV", true, true);
+        assertEquals("DELIVERY", delivering.activeRfc().get("stage"));
+        assertEquals("PENDING", delivering.deliveries().getFirst().get("status"));
+        assertTrue(overview.summary(project, "PROD", true, true).deliveries().isEmpty());
+        assertTrue(overview.summary(project, "DEV", true, false).deliveries().isEmpty());
+
+        overviewDb.update("update rfc_delivery_actions set status = 'SUCCEEDED' where plan_id = ?", plan);
+        var delivered = overview.summary(project, "DEV", true, true);
+        assertNull(delivered.activeRfc());
+        assertEquals("SUCCEEDED", delivered.deliveries().getFirst().get("status"));
     }
 
     @Test void jsonApiUsesJacksonTwoForRequestsAndResponses() throws Exception {

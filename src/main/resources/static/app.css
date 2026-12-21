@@ -390,6 +390,67 @@ details pre { margin-top: 8px; max-height: 260px; }
 }
 .tab-panel[hidden] { display: none; }
 
+.project-workspace {
+  display: grid;
+  grid-template-columns: minmax(155px, 205px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.project-menu {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.project-menu .tab { text-align: start; white-space: normal; text-decoration: none; }
+.project-content { min-width: 0; }
+.project-activity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.project-rfc-title { margin: 0 0 12px; }
+.project-rfc-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+.project-rfc-steps li {
+  border-top: 3px solid var(--border);
+  padding: 8px 8px 0 0;
+  overflow-wrap: anywhere;
+}
+.project-rfc-steps .complete, .project-rfc-steps [aria-current="step"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.project-rfc-steps [aria-current="step"] { font-weight: 700; }
+.project-rfc-action, .project-activity-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.project-rfc-action { padding: 12px; background: var(--surface-2); border-radius: 8px; }
+.project-activity-list { margin: 0; padding: 0; list-style: none; }
+.project-activity-list li + li { border-top: 1px solid var(--border); }
+.project-activity-list li { padding: 10px 0; overflow-wrap: anywhere; }
+.project-activity-list small { display: block; color: var(--muted); }
+.project-activity-list time { font-size: .85rem; color: var(--muted); }
+@media (max-width: 740px) {
+  .project-workspace { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .project-menu { position: static; display: flex; flex-wrap: wrap; }
+}
+
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
 .stat-card {
   display: flex;

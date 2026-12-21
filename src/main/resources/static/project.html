@@ -22,49 +22,47 @@
         <p id="projectSubtitle" data-i18n="project.loading">Loading…</p>
       </div>
       <div class="page-actions">
-        <a id="specifications" class="button-link secondary" hidden></a>
+        <a id="overviewGraph" class="button-link secondary" data-i18n="project.overview.openGraph">Open graph</a>
         <button id="reloadProject" class="secondary" type="button" data-i18n="project.refresh">Refresh</button>
       </div>
     </div>
 
-    <nav class="tabs" aria-label="Project sections">
+    <div class="project-workspace">
+    <nav class="project-menu" data-i18n-aria-label="project.menu">
       <button type="button" class="tab" data-tab="overview" aria-current="page" data-i18n="project.tab.overview">Overview</button>
-      <button type="button" class="tab" data-tab="services" data-i18n="project.tab.services">Services</button>
       <button type="button" class="tab" data-tab="connections" data-i18n="project.tab.connections">Connections</button>
-      <button type="button" class="tab" data-tab="environments" data-i18n="project.tab.environments">Environments</button>
+      <button type="button" class="tab" data-tab="services" data-i18n="project.overview.catalog">Services and APIs</button>
+      <a id="specifications" class="tab" data-i18n="project.overview.rfcMenu" hidden>RFC and specifications</a>
       <button type="button" class="tab" data-tab="build" data-i18n="project.tab.build">Build</button>
+      <button type="button" class="tab" data-tab="deliveries" data-i18n="project.overview.deliveries" hidden>Deliveries</button>
+      <button type="button" class="tab" data-tab="environments" data-i18n="project.tab.environments">Environments</button>
     </nav>
 
+    <div class="project-content">
     <section class="tab-panel" data-panel="overview">
+      <section id="overviewRfc" class="card section-gap" hidden>
+        <div class="card-head"><h2 data-i18n="project.overview.activeRfc">Active RFC</h2></div>
+        <div id="activeRfc" aria-live="polite"></div>
+      </section>
+      <div class="project-activity section-gap">
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="project.overview.recentBuilds">Recent builds</h2>
+            <button type="button" class="secondary" data-goto="build" data-i18n="project.tab.build">Build</button>
+          </div>
+          <div id="recentBuilds" aria-live="polite"></div>
+        </section>
+        <section id="overviewDeliveries" class="card" hidden>
+          <div class="card-head"><h2 data-i18n="project.overview.recentDeliveries">Recent deliveries</h2></div>
+          <div id="recentDeliveries" aria-live="polite"></div>
+        </section>
+      </div>
       <div class="stat-grid">
         <article class="stat-card"><span data-i18n="project.stat.services">Services</span><strong id="statServices">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.connections">Connections in environment</span><strong id="statConnections">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.apis">API operations</span><strong id="statApis">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.environments">Environments</span><strong id="statEnvironments">0</strong></article>
       </div>
-
-      <section class="card section-gap">
-        <div class="card-head"><h2 data-i18n="project.composition">Project composition</h2></div>
-        <p class="hint" data-i18n="project.compositionHint">Services describe integration participants, connections link their API operations, and the build turns the project into IR and code.</p>
-        <div class="quick-grid section-gap">
-          <button type="button" class="quick-card" data-goto="services">
-            <strong data-i18n="project.quick.services">Services</strong>
-            <span data-i18n="project.quick.servicesHint">Project participants and their API descriptions</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="connections">
-            <strong data-i18n="project.quick.connections">Connections</strong>
-            <span data-i18n="project.quick.connectionsHint">Directions, transports, and field mapping</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="environments">
-            <strong data-i18n="project.quick.environments">Environments</strong>
-            <span data-i18n="project.quick.environmentsHint">Independent connection sets, comparison, and copying</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="build">
-            <strong data-i18n="project.quick.build">Build</strong>
-            <span data-i18n="project.quick.buildHint">IR manifest, code generation, and snapshot</span>
-          </button>
-        </div>
-      </section>
 
       <section class="card section-gap">
         <div class="card-head">
@@ -77,6 +75,11 @@
         <p class="hint" data-i18n="project.overview.environmentsHint">An environment stores its own set of connections and connection settings. Switching the environment changes the Connections and Build sections.</p>
         <div id="overviewEnvironments" class="environment-grid section-gap"></div>
       </section>
+    </section>
+
+    <section class="tab-panel card" data-panel="deliveries" hidden>
+      <div class="card-head"><h2 data-i18n="project.overview.recentDeliveries">Recent deliveries</h2></div>
+      <div id="deliveryList" aria-live="polite"></div>
     </section>
 
     <section class="tab-panel" data-panel="services" hidden>
@@ -223,6 +226,8 @@
         <div class="button-row section-gap"><button id="exportSnapshot" class="secondary" type="button" data-i18n="project.exportSnapshot">Export snapshot</button></div>
       </section>
     </section>
+    </div>
+    </div>
   </main>
 
   <script src="/i18n.js"></script>

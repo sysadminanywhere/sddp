@@ -151,6 +151,17 @@ async page => {
   expect(download.suggestedFilename() === 'GeneratedClient-2.1.0-rc1.zip' && await download.failure() === null,
     'The versioned Maven ZIP download failed');
 
+  const projectMenu = page.getByRole('navigation', { name: 'Project sections' });
+  await projectMenu.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.locator('#recentBuilds').getByText('Maven ZIP · v2.1.0-rc1', { exact: true }).waitFor();
+  const selectedEnvironment = page.locator('#environmentSelect');
+  await selectedEnvironment.selectOption('DEV');
+  await page.locator('#recentBuilds').getByText('No Maven ZIP builds in this environment yet.').waitFor();
+  await page.reload();
+  await projectReady();
+  await selectedEnvironment.selectOption('PROD');
+  await page.locator('#recentBuilds').getByText('Maven ZIP · v2.1.0-rc1', { exact: true }).waitFor();
+
   const bulk = await post(base + '/services', { name: 'bulk', serviceType: 'EXTERNAL' });
   await page.goto(url('/service.html?projectId=' + project.id + '&serviceId=' + bulk.id));
   await page.getByText('Import OpenAPI', { exact: true }).click();

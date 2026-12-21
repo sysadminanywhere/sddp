@@ -14,6 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.sddp.platform.api.CodegenModels;
 import ru.sddp.platform.config.ProjectAccessPolicy;
 import ru.sddp.platform.service.JavaArtifactService;
+import ru.sddp.platform.service.ProjectOverviewService;
 
 @RestController
 @RequestMapping("/api/v1/codegen")
@@ -22,13 +23,15 @@ public class CodegenController {
     private final JavaArtifactService artifacts;
     private final ru.sddp.platform.repository.CodegenPluginRepository plugins;
     private final ObjectProvider<ProjectAccessPolicy> permissions;
+    private final ProjectOverviewService overview;
     public CodegenController(ru.sddp.platform.service.CodeGenerationService codegen,
                              ru.sddp.platform.repository.CodegenPluginRepository plugins, JavaArtifactService artifacts,
-                             ObjectProvider<ProjectAccessPolicy> permissions) {
+                             ObjectProvider<ProjectAccessPolicy> permissions, ProjectOverviewService overview) {
         this.codegen = codegen;
         this.plugins = plugins;
         this.artifacts = artifacts;
         this.permissions = permissions;
+        this.overview = overview;
     }
     @GetMapping("/plugins")
     public java.util.List<ru.sddp.platform.domain.CodegenPlugin> plugins() { return plugins.findByActiveTrue(); }
@@ -41,6 +44,7 @@ public class CodegenController {
     public ResponseEntity<byte[]> artifact(@Valid @RequestBody CodegenModels.ArtifactRequest request, Authentication auth) {
         requireBuild(request.projectId(), auth, false);
         byte[] archive = artifacts.build(request);
+        overview.recordBuild(request);
         String filename = request.clientName() + "-" + request.version() + ".zip";
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip"))
             .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(filename).build().toString())

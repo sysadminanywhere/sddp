@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.JsonNode;
 import ru.sddp.platform.api.ApiModels;
 import ru.sddp.platform.service.ProjectService;
+import ru.sddp.platform.service.ProjectOverviewService;
 import ru.sddp.platform.service.ServiceCatalogService;
 import java.util.List;
 import java.util.UUID;
@@ -15,11 +16,14 @@ public class ProjectController {
     private final ProjectService projects;
     private final ServiceCatalogService catalog;
     private final ru.sddp.platform.service.SnapshotImportService snapshots;
+    private final ProjectOverviewService overview;
 
-    public ProjectController(ProjectService projects, ServiceCatalogService catalog, ru.sddp.platform.service.SnapshotImportService snapshots) {
+    public ProjectController(ProjectService projects, ServiceCatalogService catalog,
+                             ru.sddp.platform.service.SnapshotImportService snapshots, ProjectOverviewService overview) {
         this.projects = projects;
         this.catalog = catalog;
         this.snapshots = snapshots;
+        this.overview = overview;
     }
 
     @GetMapping
@@ -41,6 +45,11 @@ public class ProjectController {
 
     @org.springframework.beans.factory.annotation.Value("${sddp.specifications.enabled:false}")
     private boolean specificationsEnabled;
+
+    @GetMapping("/{projectId}/overview")
+    public ProjectOverviewService.Summary overview(@PathVariable UUID projectId, @RequestParam String environment) {
+        return overview.summary(projectId, environment, specificationsEnabled, specificationsEnabled && oidcEnabled);
+    }
 
     @GetMapping("/{projectId}/features")
     public java.util.Map<String, Boolean> features(@PathVariable UUID projectId,

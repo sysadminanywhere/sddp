@@ -15,6 +15,72 @@
   let plugins = [];
   let irManifest = null;
   let selectedTab = 'overview';
+  let projectLoad = 0;
+  let activityLoad = 0;
+  const stages = ['draft', 'review', 'apply', 'delivery'];
+
+  function workspaceUrl(path, params = {}) {
+    return path + '?' + new URLSearchParams({
+      projectId: state.projectId, environment: state.environment, ...params,
+    });
+  }
+
+  function reviewUrl(item) {
+    const params = { specification: item.specification_id };
+    if (item.review_id) params.review = item.review_id;
+    return workspaceUrl('/specifications.html', params);
+  }
+
+  function renderActivity({ activeRfc, builds, deliveries }) {
+    const empty = key => `<div class="empty-state">${t('project.overview.' + key)}</div>`;
+    if (activeRfc) {
+      const { stage, title, revision, accepted_decisions } = activeRfc;
+      const step = { DRAFT: 0, CHANGES_REQUESTED: 0, IN_REVIEW: 1, APPROVED: 2, DELIVERY: 3 }[stage];
+      byId('activeRfc').innerHTML = `
+        <h3 class="project-rfc-title">${esc(title)} <span class="badge">v${esc(revision)}</span></h3>
+        <ol class="project-rfc-steps" aria-label="${t('project.overview.stages')}">
+          ${stages.map((name, index) => `<li${index === step ? ' aria-current="step"' : ''}
+            class="${index < step ? 'complete' : ''}">${t('project.overview.step.' + name)}</li>`).join('')}
+        </ol>
+        <div class="project-rfc-action">
+          <span>${t('project.overview.next.' + stage, { count: accepted_decisions ?? 0 })}</span>
+          <a class="button-link" href="${esc(reviewUrl(activeRfc))}">${t('project.overview.openRfc')}</a>
+        </div>`;
+    } else byId('activeRfc').innerHTML = empty('noRfc');
+    byId('recentBuilds').innerHTML = builds.length ? `<ul class="project-activity-list">
+      ${builds.map(item => `<li>
+        <div><strong>${esc(item.client_name)}</strong><small>Maven ZIP · v${esc(item.version)}</small></div>
+        <time datetime="${esc(item.completed_at)}">${esc(fmtDate(item.completed_at))}</time>
+      </li>`).join('')}
+    </ul>` : empty('noBuilds');
+    const deliveryList = deliveries.length ? `<ul class="project-activity-list">
+      ${deliveries.map(item => `<li>
+        <div><a href="${esc(reviewUrl(item))}">${esc(item.title)}</a><small>${esc({
+          GITHUB: 'GitHub', GITLAB: 'GitLab', JIRA: 'Jira', YOUTRACK: 'YouTrack',
+        }[item.kind] ?? item.kind)}</small></div>
+        <span class="badge ${item.status === 'SUCCEEDED' ? 'ok' : ''}">${t('project.overview.delivery.' + item.status)}</span>
+      </li>`).join('')}
+    </ul>` : empty('noDeliveries');
+    byId('recentDeliveries').innerHTML = deliveryList;
+    byId('deliveryList').innerHTML = deliveryList;
+  }
+
+  function activityMessage(key) {
+    for (const id of ['activeRfc', 'recentBuilds', 'recentDeliveries', 'deliveryList']) {
+      byId(id).textContent = t('project.overview.' + key);
+    }
+  }
+
+  async function loadActivity() {
+    const generation = ++activityLoad;
+    activityMessage('loading');
+    try {
+      const data = await api(`${projectBase()}/overview?environment=${encodeURIComponent(state.environment)}`);
+      if (generation === activityLoad) renderActivity(data);
+    } catch {
+      if (generation === activityLoad) activityMessage('unavailable');
+    }
+  }
 
   function serviceName(id) {
     return services.find(service => service.id === id)?.name || id;
@@ -48,7 +114,7 @@
       button.addEventListener('click', () => switchTab(button.dataset.tab));
     });
     const requested = new URLSearchParams(location.search).get('tab');
-    switchTab(['overview', 'services', 'connections', 'environments', 'build'].includes(requested) ? requested : 'overview');
+    switchTab(['overview', 'services', 'connections', 'environments', 'build', 'deliveries'].includes(requested) ? requested : 'overview');
   }
 
   function environmentCard(item) {
@@ -199,6 +265,9 @@
   }
 
   async function loadProjectData() {
+    const generation = ++projectLoad;
+    activityLoad++;
+    activityMessage('loading');
     const specs = byId('specifications');
     specs.hidden = true;
     const selected = state.projectId;
@@ -209,38 +278,60 @@
     byId('pluginHint').textContent = t('project.pluginHint');
     byId('reloadPlugins').disabled = true;
     if (selected) api(projectBase() + '/features').then(response => {
-      if (state.projectId !== selected) return;
+      if (generation !== projectLoad) return;
       byId('generateCode').disabled = !response.build;
       byId('downloadArtifact').disabled = !response.build;
       byId('pluginSelect').disabled = !response.buildPlugins;
       byId('reloadPlugins').disabled = !response.buildPlugins;
       if (response.buildPlugins) loadPlugins();
       if (response.specifications) {
-        specs.href = '/specifications.html?projectId=' + encodeURIComponent(selected);
-        specs.textContent = window.I18N.language === 'ru' ? 'Спецификации' : 'Specifications';
+        specs.href = workspaceUrl('/specifications.html');
         specs.hidden = false;
       }
-    }).catch(() => {});
+      byId('overviewRfc').hidden = !response.specifications;
+      byId('overviewDeliveries').hidden = !response.reviews;
+      document.querySelector('[data-tab="deliveries"]').hidden = !response.reviews;
+      if (!response.reviews && selectedTab === 'deliveries') switchTab('overview');
+    }).catch(() => {
+      if (generation === projectLoad && selectedTab === 'deliveries') switchTab('overview');
+    });
     if (!requireProject()) {
       project = null; services = []; apis = []; environments = []; topology = { nodes: [], edges: [] };
       state.environments = [];
+      byId('overviewGraph').hidden = true;
+      byId('overviewRfc').hidden = true;
+      byId('overviewDeliveries').hidden = true;
+      document.querySelector('[data-tab="deliveries"]').hidden = true;
+      renderActivity({ activeRfc: null, builds: [], deliveries: [] });
       renderAll();
       return;
     }
     try {
       status(t('project.loadingProject'));
-      project = await api(projectBase());
+      const loadedProject = await api(projectBase());
+      if (generation !== projectLoad) return;
       await refreshEnvironments();
-      environments = state.environments;
-      [services, apis, topology] = await Promise.all([
+      if (generation !== projectLoad) return;
+      const results = await Promise.all([
         api(`${projectBase()}/services`),
         api(`${projectBase()}/apis`),
         api(`${projectBase()}/topology?environment=${encodeURIComponent(state.environment)}`),
       ]);
+      if (generation !== projectLoad) return;
+      project = loadedProject;
+      environments = state.environments;
+      [services, apis, topology] = results;
+      for (const id of ['overviewGraph', 'graphEditor']) byId(id).href = workspaceUrl('/graph.html');
+      byId('overviewGraph').hidden = false;
+      specs.href = workspaceUrl('/specifications.html');
       renderAll();
+      loadActivity();
       status(t('project.loaded', { name: project.name, services: services.length, connections: topology.edges.length, count: environments.length }));
     } catch (error) {
-      status(error.message, 'error');
+      if (generation === projectLoad) {
+        activityMessage('unavailable');
+        status(error.message, 'error');
+      }
     }
   }
 
@@ -498,6 +589,7 @@
       try {
         status(t('project.generating'));
         await window.SDDP.download('/api/v1/codegen/artifact', filename, { method: 'POST', body });
+        if (state.projectId === selected && state.environment === body.environment) loadActivity();
         status(t('project.artifactDownloaded', { filename }));
       } catch (error) {
         status(error.message, 'error');
@@ -524,7 +616,6 @@
     byId('newService').href = serviceFormUrl(null, 'create');
     byId('newConnection').href = connectionUrl(null, 'create');
     byId('newEnvironment').href = environmentFormUrl(null, 'create');
-    byId('graphEditor').href = `/graph.html?projectId=${encodeURIComponent(state.projectId)}`;
     bindEvents();
     resetComparison();
     loadProjectData();
