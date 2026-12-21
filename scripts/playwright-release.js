@@ -13,9 +13,13 @@ async page => {
   const expect = (condition, message) => {
     if (!condition) throw new Error(message);
   };
+  const projectReady = async () => {
+    await page.waitForFunction(() => typeof window.SDDP?.onReady === 'function');
+    await page.evaluate(() => new Promise(resolve => window.SDDP.onReady(resolve)));
+  };
 
   const projectName = 'browser-project-' + Date.now();
-  await page.evaluate(() => new Promise(resolve => window.SDDP.onReady(resolve)));
+  await projectReady();
   await page.getByRole('textbox', { name: 'System name' }).fill(projectName);
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/projects' && response.request().method() === 'POST'
@@ -97,6 +101,7 @@ async page => {
   expect(update.ok(), 'Editing the connection failed: HTTP ' + update.status());
 
   await page.waitForURL(url('/project.html?projectId=' + project.id + '&tab=connections'));
+  await projectReady();
   await page.locator('[data-tab="environments"]').click();
   await page.locator('#copySource').selectOption('DEV');
   await page.locator('#copyTarget').selectOption('PROD');
@@ -120,8 +125,8 @@ async page => {
     'The copy request did not confirm the protected write');
   expect((await receiveJson(promotion)).copied === 1, 'Expected one promoted connection');
 
-  await page.goto(url('/project.html?projectId=' + project.id + '&environment=PROD'));
-  await page.locator('[data-tab="build"]').click();
+  await page.goto(url('/project.html?projectId=' + project.id + '&environment=PROD&tab=build'));
+  await projectReady();
   const generated = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/codegen/generate'
   );
