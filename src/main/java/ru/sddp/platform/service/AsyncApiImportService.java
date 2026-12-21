@@ -32,17 +32,7 @@ public class AsyncApiImportService {
     @Transactional
     public AsyncApiModels.ImportResult importSelected(UUID projectId, UUID serviceId, AsyncApiModels.ImportRequest request) {
         var document = request.document();
-        if (!"3.0.0".equals(document.path("asyncapi").asText()) || !document.path("operations").isObject()) {
-            throw new IllegalArgumentException("Supply an AsyncAPI 3.0.0 JSON document with operations");
-        }
-        var versionField = document.path("info").path("version");
-        String version = versionField.asText("").trim();
-        if (!versionField.isTextual() || version.isBlank() || version.length() > 255) {
-            throw new IllegalArgumentException("AsyncAPI info.version must be a non-empty string of at most 255 characters");
-        }
-        if (document.path("servers").properties().stream().noneMatch(server -> "kafka".equals(server.getValue().path("protocol").asText()))) {
-            throw new IllegalArgumentException("The pilot requires a Kafka server declaration");
-        }
+        String version = validateHeader(document);
         var service = services.lockByIdAndProjectId(serviceId, projectId)
             .orElseThrow(() -> new ResourceNotFoundException("Service not found: " + serviceId));
         var stored = new HashMap<String, ServiceApi>();
@@ -65,6 +55,34 @@ public class AsyncApiImportService {
             }
         }
         return new AsyncApiModels.ImportResult(created, existing);
+    }
+
+    void validateImportableDocument(JsonNode document) {
+        validateHeader(document);
+        var operations = document.path("operations").propertyNames();
+        if (operations.isEmpty()) throw new IllegalArgumentException("AsyncAPI document has no operations");
+        for (String name : operations) {
+            try {
+                readOperation(document, name);
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException(name + " — " + ex.getMessage(), ex);
+            }
+        }
+    }
+
+    private String validateHeader(JsonNode document) {
+        if (!"3.0.0".equals(document.path("asyncapi").asText()) || !document.path("operations").isObject()) {
+            throw new IllegalArgumentException("Supply an AsyncAPI 3.0.0 JSON document with operations");
+        }
+        var versionField = document.path("info").path("version");
+        String version = versionField.asText("").trim();
+        if (!versionField.isTextual() || version.isBlank() || version.length() > 255) {
+            throw new IllegalArgumentException("AsyncAPI info.version must be a non-empty string of at most 255 characters");
+        }
+        if (document.path("servers").properties().stream().noneMatch(server -> "kafka".equals(server.getValue().path("protocol").asText()))) {
+            throw new IllegalArgumentException("The pilot requires a Kafka server declaration");
+        }
+        return version;
     }
 
     private ImportedEvent readOperation(JsonNode document, String name) {

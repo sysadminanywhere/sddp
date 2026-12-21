@@ -147,10 +147,21 @@ public class OpenApiImportService {
         }
         if (json != null) return json;
         try {
-            return YAML.readTree(yaml);
+            return readYaml(yaml);
         } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid OpenAPI YAML document", e);
         }
+    }
+
+    static JsonNode readYaml(String yaml) {
+        return YAML.readTree(yaml);
+    }
+
+    void validateImportableDocument(JsonNode document) {
+        Inventory inventory = inventory(document);
+        Parsed parsed = parseOperations(inventory, inventory.operations().keySet());
+        if (!parsed.warnings().isEmpty()) throw new IllegalArgumentException(String.join("\n", parsed.warnings()));
+        if (parsed.operations().isEmpty()) throw new IllegalArgumentException("OpenAPI document has no importable operations");
     }
 
     private Inventory inventory(JsonNode document) {
@@ -218,6 +229,10 @@ public class OpenApiImportService {
         if (!inventory.operations().keySet().containsAll(keys)) {
             throw new IllegalArgumentException("The selection contains an unknown OpenAPI operation");
         }
+        return parseOperations(inventory, keys);
+    }
+
+    private Parsed parseOperations(Inventory inventory, Set<String> keys) {
         var operations = new LinkedHashMap<String, Contract>();
         var warnings = new ArrayList<>(inventory.warnings());
         for (String key : keys) {
@@ -281,7 +296,7 @@ public class OpenApiImportService {
     private Encoding parameterEncoding(JsonNode parameter, String location, Set<String> shapes) {
         var invalid = new IllegalArgumentException("Unsupported parameter serialization");
         if (parameter.path("allowReserved").asBoolean(false)) throw invalid;
-        String defaultStyle = "path".equals(location) ? "simple" : "form";
+        String defaultStyle = Set.of("path","header").contains(location) ? "simple" : "form";
         String style = parameter.path("style").asText(defaultStyle);
         boolean explode = parameter.path("explode").asBoolean("form".equals(style));
         if ("query".equals(location) && "deepObject".equals(style) && explode) {
