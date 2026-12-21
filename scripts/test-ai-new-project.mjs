@@ -96,6 +96,8 @@ try {
       await edit.locator('[data-design-evidence="project"]').getByText(/Project handles invoicing/).waitFor();
       await edit.getByLabel('System name',{exact:true}).fill(edited.name);
       await edit.getByLabel('Project purpose',{exact:true}).fill(edited.purpose);
+      await edit.getByLabel('Target environment').selectOption('STAGE');
+      edited.integration.environment='STAGE';
       await edit.getByLabel('Target service',{exact:true}).fill(edited.integration.targetService);
       await edit.getByLabel('Host',{exact:true}).fill(edited.integration.host);
       const approval=edit.getByRole('checkbox',{name:'I confirm creation of this project and its draft RFC.'});
@@ -127,6 +129,7 @@ try {
   assert.ok(rfc.document.blocks[0].markdown.includes(edited.purpose));
   const [draft]=(await api(projectRoute+'/change-sets/'+created.changeSetId+'/preview')).proposals;
   assert.deepEqual(draft.design,edited.integration);
+  assert.equal(draft.environment,edited.integration.environment ?? 'DEV');
   assert.deepEqual(await api(projectRoute+'/services'),[]);
   assert.deepEqual(await api(projectRoute+'/apis'),[]);
   assert.deepEqual((await api(projectRoute+'/topology?environment=DEV')).edges,[]);

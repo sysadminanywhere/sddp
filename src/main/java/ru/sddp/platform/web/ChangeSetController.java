@@ -321,7 +321,8 @@ public class ChangeSetController {
                                String prompt, boolean allowRemote,
                                @jakarta.validation.constraints.Size(max=3) List<@NotNull @Valid DesignRfcSource> rfcs,
                                @jakarta.validation.constraints.Size(max=3) List<@NotNull UUID> apiContracts,
-                               @jakarta.validation.constraints.Size(max=4000) String clarification) {}
+                               @jakarta.validation.constraints.Size(max=4000) String clarification,
+                               @jakarta.validation.constraints.Size(max=50) String environment) {}
 
     public record DesignDraft(@jakarta.validation.constraints.Min(1) long revision,
                               @NotNull @Valid DevIntegrationDesigner.Design design,
@@ -339,6 +340,7 @@ public class ChangeSetController {
     public JsonNode suggestDesign(@PathVariable UUID projectId,@PathVariable UUID id,
                                                          @Valid @RequestBody DesignPrompt input,Authentication auth) {
         var model=requireCurrentDesignDraft(projectId,id,input.revision());
+        String environment=environments.require(projectId,input.environment()==null ? "DEV" : input.environment()).getCode();
         var rfcs=input.rfcs()==null ? List.<DesignRfcSource>of() : input.rfcs();
         var apis=input.apiContracts()==null ? List.<UUID>of() : input.apiContracts();
         var policy=accessPolicy.getIfAvailable();
@@ -358,7 +360,7 @@ public class ChangeSetController {
                 api.path("version").asText());
             sources.add(new DevIntegrationDesigner.DesignSource(reference,"API contract "+apiId+"\n"+contract.toPrettyString()));
         }
-        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources,input.clarification());
+        var proposal=designer.suggest(input.prompt(),input.allowRemote(),model,sources,input.clarification(),environment);
         requireCurrentDesignDraft(projectId,id,input.revision());
         return proposal;
     }
@@ -383,6 +385,7 @@ public class ChangeSetController {
     @PostMapping("/change-sets/{id}/design-match")
     public List<DevIntegrationDesigner.Match> matchDesign(@PathVariable UUID projectId,@PathVariable UUID id,
                                                           @Valid @RequestBody DesignDraft input) {
+        environments.require(projectId,input.design().environmentCode());
         var matches=designer.match(projectId,requireCurrentDesignDraft(projectId,id,input.revision()),input.plan());
         var operations=db.queryForList("""
             select object_id,operation from change_operations where project_id=? and change_set_id=?
@@ -418,7 +421,7 @@ public class ChangeSetController {
         UUID connection=plan.accepted().contains(Element.CONNECTION) ? plan.design().connectionId() : null;
         storeDesign(projectId,id,connection==null ? UUID.randomUUID() : connection,plan);
         checkDeletedApiDependencies(projectId,id,deletedApis(projectId,id));
-        return runHealth(projectId,id,"DEV",input.revision());
+        return runHealth(projectId,id,plan.design().environmentCode(),input.revision());
     }
 
     private JsonNode requireCurrentDesignDraft(UUID projectId,UUID id,long revision) {
@@ -450,6 +453,7 @@ public class ChangeSetController {
     }
 
     private void storeDesign(UUID projectId,UUID id,UUID operation,DevIntegrationDesigner.Plan plan) {
+        String environment=environments.require(projectId,plan.design().environmentCode()).getCode();
         var model=designBaseline(projectId,id);
         var projection=designer.project(projectId,operation,plan,model);
         tools.jackson.databind.node.ObjectNode proposed;
@@ -479,9 +483,9 @@ public class ChangeSetController {
         }
         if (db.update("""
             insert into change_operations(project_id,change_set_id,object_id,environment,operation,payload,proposed)
-            values (?,?,?,'DEV','ADD_DEV_INTEGRATION',cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
-            """,projectId,id,operation,json.writeValueAsString(plan),json.writeValueAsString(proposed))!=1)
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"The Change Set already has a DEV design or an operation for this connection");
+            values (?,?,?,?,'ADD_DEV_INTEGRATION',cast(? as jsonb),cast(? as jsonb)) on conflict do nothing
+            """,projectId,id,operation,environment,json.writeValueAsString(plan),json.writeValueAsString(proposed))!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"The Change Set already has an AI design or an operation for this connection");
     }
 
     private boolean hasDraftVersion(UUID projectId,UUID id,UUID serviceId,String name,String version) {
@@ -869,21 +873,19 @@ public class ChangeSetController {
             select object_id from change_operations where project_id=? and change_set_id=? and environment=?
                 and operation='DELETE_CONNECTION'
             """,UUID.class,projectId,id,code));
-        if ("DEV".equals(code)) {
-            var design=db.queryForList("""
+        var design=db.queryForList("""
                 select object_id,payload::text as data from change_operations
-                where project_id=? and change_set_id=? and operation='ADD_DEV_INTEGRATION'
-                """,projectId,id);
-            if (!design.isEmpty()) {
-                var row=design.getFirst();
-                var projection=designer.project(projectId,(UUID)row.get("object_id"),
-                    readDesignPlan((String)row.get("data")),designBaseline(projectId,id));
-                var withEdge=new ArrayList<>(edges);
-                if (projection.edge()!=null) withEdge.add(projection.edge());
-                var apis=drafts(projectId,id);
-                if (projection.api()!=null) apis.put(projection.apiId(),projection.api());
-                return ir.buildProjected(projectId,code,withEdge,apis,removed,projection.nodes().values());
-            }
+                where project_id=? and change_set_id=? and environment=? and operation='ADD_DEV_INTEGRATION'
+                """,projectId,id,code);
+        if (!design.isEmpty()) {
+            var row=design.getFirst();
+            var projection=designer.project(projectId,(UUID)row.get("object_id"),
+                readDesignPlan((String)row.get("data")),designBaseline(projectId,id));
+            var withEdge=new ArrayList<>(edges);
+            if (projection.edge()!=null) withEdge.add(projection.edge());
+            var apis=drafts(projectId,id);
+            if (projection.api()!=null) apis.put(projection.apiId(),projection.api());
+            return ir.buildProjected(projectId,code,withEdge,apis,removed,projection.nodes().values());
         }
         return ir.buildProjected(projectId,code,edges,drafts(projectId,id),removed);
     }

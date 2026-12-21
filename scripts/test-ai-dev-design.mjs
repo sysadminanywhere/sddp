@@ -469,6 +469,60 @@ try {
     } finally { await browser.close(); }
   }
   assert.deepEqual((await api(base+'/change-sets/'+designSet.id+'/preview')).proposals,[]);
+  explainSources=false;
+  const prodDesign={...matched,environment:'PROD',connectionId:prod.id,path:'/capture',
+    mappingRules:{transformations:[{type:'HARDCODED_VALUE',to:'$.amount',value:100}]}};
+  matchedProposal=prodDesign;
+  const prodRoute=base+'/change-sets/'+designSet.id;
+  assert.deepEqual(await api(prodRoute+'/design-preview',{...promptRequest,environment:'PROD'},designer),prodDesign);
+  const invalidMapping={...prodDesign,mappingRules:{transformations:[{type:'HARDCODED_VALUE',to:'$.missing',value:100}]}};
+  assert.equal((await api(prodRoute+'/design-match',{revision:1,design:invalidMapping},designer))[3].reason,'MAPPING_INCOMPATIBLE');
+  await api(prodRoute+'/design',{revision:1,design:invalidMapping},designer,409);
+  const devBefore=(await api(base+'/topology?environment=DEV')).edges;
+  if (process.env.SDDP_TEST_BROWSER==='1') {
+    const {chromium}=createRequire(import.meta.url)('playwright');
+    const browser=await chromium.launch({channel:process.env.SDDP_BROWSER_CHANNEL});
+    try {
+      const page=await browser.newPage({baseURL:origin.origin});
+      page.setDefaultTimeout(12_000);
+      await page.goto('/oauth2/authorization/sddp');
+      await page.goto('/specifications.html?'+new URLSearchParams({projectId:project,
+        specification:designRfc.id,environment:'PROD'}));
+      await page.locator('#architecture').click();
+      await page.locator('#compare').click();
+      await page.getByText('Design a PROD integration with AI',{exact:true}).click();
+      await page.getByLabel('Describe the two services and their interaction').fill(prompt);
+      await page.getByRole('button',{name:'Generate design preview'}).click();
+      const mapping=page.getByLabel('Mapping rules (JSON)',{exact:true}).and(page.locator('[name="mappingRules"]'));
+      const results=page.locator('[data-design-matches]');
+      await results.getByText(/Mapping changes/).waitFor();
+      await mapping.fill(JSON.stringify(invalidMapping.mappingRules));
+      await results.getByText(/Check the mapping rules against the target request schema/).waitFor();
+      const stage=page.getByRole('button',{name:'Add design to Change Set'});
+      assert.equal(await stage.isDisabled(),true);
+      await mapping.fill(JSON.stringify(prodDesign.mappingRules));
+      await stage.click();
+      await page.getByText('Proposed design for PROD',{exact:true}).waitFor();
+    } finally { await browser.close(); }
+  } else {
+    await api(prodRoute+'/design',{revision:1,design:prodDesign},designer);
+  }
+  const [prodOperation]=(await api(prodRoute+'/preview')).proposals;
+  assert.equal(prodOperation.environment,'PROD');
+  assert.equal(prodOperation.mappingRules.target_api,'charge v1');
+  const stagedProd=await api(base+'/rfc-reviews',{specification:designRfc.id,revision:1,
+    changeSet:designSet.id,environment:'PROD'},admin,201);
+  for (const [role,permission] of [['ANALYST','approve-analyst'],['TECH_LEAD','approve-tech-lead']])
+    await api(base+'/rfc-reviews/'+stagedProd.id+'/decisions',{role,accepted:true,reason:'Reviewed'},await token(role,project,permission));
+  const applyProd=base+'/rfc-reviews/'+stagedProd.id+'/apply';
+  const protectedError=await api(applyProd,{},designer,409);
+  assert.match(protectedError.detail,/X-SDDP-Confirm-Protected/);
+  assert.deepEqual((await api(base+'/topology?environment=PROD')).edges,[prod]);
+  await api(applyProd,{},designer,200,{'X-SDDP-Confirm-Protected':'true'});
+  const [mappedProd]=(await api(base+'/topology?environment=PROD')).edges;
+  assert.equal(mappedProd.id,prod.id);
+  assert.deepEqual(mappedProd.mappingRules.transformations,prodDesign.mappingRules.transformations);
+  assert.deepEqual((await api(base+'/topology?environment=DEV')).edges,devBefore);
   console.log('AI DEV design preview, authorized sources, selection, compatible API versions, protected apply and atomic application passed');
 } finally {
   fixture.closeAllConnections();

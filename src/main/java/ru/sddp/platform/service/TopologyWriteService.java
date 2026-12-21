@@ -141,12 +141,12 @@ public class TopologyWriteService {
 
     @Transactional(readOnly=true)
     public ApiModels.Edge previewDesignRebind(UUID projectId,UUID connectionId,UUID previousApiId,UUID nextApiId,
-                                             ServiceApi draft,JsonNode settings) {
+                                             ServiceApi draft,JsonNode settings,JsonNode mapping) {
         var connection=requireConnection(projectId,connectionId);
         var previous=expectedTarget(connection,previousApiId);
         var next=plannedApi(nextApiId,connection.getTarget().getId(),"Target",
             draft==null ? java.util.Map.of() : java.util.Map.of(nextApiId,draft));
-        var plan=planRebind(connection,previous,next,null,settings);
+        var plan=planRebind(connection,previous,next,mapping,settings);
         return new ApiModels.Edge(connectionId,connection.getSource().getId(),connection.getTarget().getId(),
             apiId(connection.getSourceApi()),nextApiId,apiLabel(connection.getSourceApi()),apiLabel(next),
             connection.getTransportType(),plan.settings(),plan.mapping());

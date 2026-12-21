@@ -162,6 +162,13 @@
         projectField('name','index.systemName','input',240);
         projectField('purpose','index.aiPurpose','textarea',2000);
         window.SDDP.designFields.showEvidence(fields,proposal.evidence,'project');
+        const environmentLabel=document.createElement('label');
+        const environment=document.createElement('select');
+        for (const code of ['DEV','STAGE','PROD']) environment.add(new Option(code,code));
+        environment.value=proposal.integration.environment ?? 'DEV';
+        environment.required=true;
+        environmentLabel.append(t('index.aiEnvironment'),environment);
+        fields.append(environmentLabel);
         window.SDDP.designFields.append(fields,proposal.integration,false,proposal.evidence);
         const confirmation=document.createElement('input');
         confirmation.type='checkbox';
@@ -195,6 +202,7 @@
           message.textContent='';
           try {
             const integration=window.SDDP.designFields.read(form);
+            if (environment.value!=='DEV') integration.environment=environment.value;
             const name=form.elements.name.value, purpose=form.elements.purpose.value;
             fields.disabled=true;
             const created=await post('/confirm',{

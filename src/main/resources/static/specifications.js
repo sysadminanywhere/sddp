@@ -1239,14 +1239,14 @@
     $('graph').hidden = true;
   };
 
-  function designMatches(matches, editor) {
+  function designMatches(matches, editor, environment='DEV') {
     const kinds={ADD:tr('Addition','Добавление'),UPDATE:tr('Change','Изменение'),
       REUSE:tr('Reuse','Использование'),CONFLICT:tr('Conflict','Конфликт'),REJECTED:tr('Rejected','Отклонено')};
     const roles={
       source:[tr('Source service','Сервис-источник'),'sourceServiceId'],
       target:[tr('Target service','Целевой сервис'),'targetServiceId'],
       api:[tr('Target API','Целевой API'),'targetApiId'],
-      connection:[tr('DEV connection','Связь DEV'),'connectionId'],
+      connection:[tr(environment+' connection','Связь '+environment),'connectionId'],
     };
     const reasons={
       UNKNOWN_ID:tr('This UUID is absent from the current project.','UUID отсутствует в текущем проекте.'),
@@ -1258,7 +1258,8 @@
       API_INCOMPATIBLE:tr('The proposed API version fails backward compatibility checks.',
         'Предложенная версия API не проходит проверку обратной совместимости.'),
       API_OWNER_OR_PATTERN:tr('The API must be a request/response contract of the target service.','API должен быть контрактом запрос–ответ целевого сервиса.'),
-      CONNECTION_SCOPE:tr('Only REST connections in DEV can be edited here.','Здесь можно изменить только REST-связи в DEV.'),
+      CONNECTION_SCOPE:tr('Choose a REST connection from the selected environment.','Выберите REST-связь из выбранного окружения.'),
+      MAPPING_INCOMPATIBLE:tr('Check the mapping rules against the target request schema.','Проверьте правила маппинга по схеме целевого запроса.'),
       CONNECTION_BINDINGS:tr('Keep both service endpoints and select an existing target API by UUID.',
         'Сохраните оба сервиса и укажите UUID существующего целевого API.'),
       CONNECTION_API_FAMILY:tr('Select another version of the same target API.','Выберите другую версию того же целевого API.'),
@@ -1300,6 +1301,13 @@
           item.textContent=label+' · '+(match.before[key] ?? '—')+' → '+(match.after[key] ?? '—');
           changes.append(item);
         }
+        if (JSON.stringify(match.before.mappingRules)!==JSON.stringify(match.after.mappingRules)) {
+          const item=document.createElement('li');
+          const detail=document.createElement('pre');
+          detail.textContent=JSON.stringify({before:match.before.mappingRules,after:match.after.mappingRules},null,2);
+          item.append(tr('Mapping changes','Изменения маппинга'),detail);
+          changes.append(item);
+        }
         row.append(changes);
       }
       if (editor && ['SERVICE_CHANGE','API_CHANGE','CHOOSE_ID'].includes(match.reason)) {
@@ -1323,10 +1331,10 @@
     return list;
   }
 
-  function devDesignForm(container, route, activeSpec, baseline, graph, apis) {
+  function devDesignForm(container, route, activeSpec, baseline, graph, apis, environment) {
     const section = document.createElement('details');
     const heading = document.createElement('summary');
-    heading.textContent = tr('Design a DEV integration with AI','Спроектировать интеграцию DEV с ИИ');
+    heading.textContent = tr('Design a '+environment+' integration with AI','Спроектировать интеграцию '+environment+' с ИИ');
     const form = document.createElement('form');
     form.className = 'form';
     const prompt = document.createElement('textarea');
@@ -1395,7 +1403,7 @@
     const preview = document.createElement('div');
     const status = document.createElement('p');
     status.setAttribute('role','status');
-    const current = () => spec===activeSpec && $('baselines').value===baseline
+    const current = () => spec===activeSpec && $('baselines').value===baseline && window.SDDP.state.environment===environment
       && !dirty && !saving && !loading && container.contains(section);
     const post = (path, body) => request(route+path,{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -1410,7 +1418,7 @@
       status.textContent='';
       try {
         const proposal=await (await post('/design-preview',{revision:activeSpec.version,
-          prompt:prompt.value,allowRemote:remote.checked,clarification,
+          prompt:prompt.value,allowRemote:remote.checked,clarification,environment,
           rfcs:Array.from(rfcs.select.selectedOptions,option=>JSON.parse(option.value)),
           apiContracts:Array.from(contracts.select.selectedOptions,option=>option.value)})).json();
         if (!current()) return;
@@ -1431,7 +1439,7 @@
           ['SOURCE',tr('Accept source service','Принять сервис-источник'),['sourceService','sourceServiceId']],
           ['TARGET',tr('Accept target service','Принять целевой сервис'),['targetService','targetServiceId']],
           ['API',tr('Accept target API','Принять целевой API'),['apiName','apiVersion','requestSchema','responseSchema','targetApiId']],
-          ['CONNECTION',tr('Accept DEV connection','Принять связь DEV'),['host','port','path','connectionId']],
+          ['CONNECTION',tr('Accept '+environment+' connection','Принять связь '+environment),['host','port','path','connectionId','mappingRules']],
         ].map(([value,label,fields])=>{
           const entry=document.createElement('label');
           entry.className='inline';
@@ -1461,7 +1469,7 @@
         let timer, check=0;
         const draft=()=>({
           revision:activeSpec.version,
-          design:window.SDDP.designFields.read(edit,proposal),
+          design:{...window.SDDP.designFields.read(edit,proposal),environment:environment==='DEV' ? undefined : environment},
           accepted:elements.filter(element=>element.checkbox.checked).map(element=>element.value),
         });
         const refresh=async version=>{
@@ -1469,7 +1477,7 @@
           try {
             const matches=await (await post('/design-match',draft())).json();
             if (version!==check || !current() || !preview.contains(edit)) return;
-            comparison.replaceChildren(designMatches(matches,edit));
+            comparison.replaceChildren(designMatches(matches,edit,environment));
             const changed=matches.some(match=>match.kind==='ADD' || match.kind==='UPDATE');
             const conflict=matches.some(match=>match.kind==='CONFLICT');
             stage.disabled=!changed || conflict;
@@ -1500,8 +1508,8 @@
         };
         preview.append(edit);
         schedule();
-        status.textContent=tr('Review the proposed services, API and DEV connection before adding them.',
-          'Проверьте сервисы, API и связь DEV перед добавлением.');
+        status.textContent=tr('Review the proposed services, API and connection before adding them.',
+          'Проверьте предложенные сервисы, API и связь перед добавлением.');
         edit.elements.sourceService.focus();
       } catch(e) { status.textContent=e.message; }
       finally { generate.disabled=false; }
@@ -1695,14 +1703,14 @@
         const target = edge.targetApi ?? (edge.name ? edge.name+' v'+edge.version : edge.id);
         if (edge.matches) {
           const title=document.createElement('h3');
-          title.textContent=tr('Proposed DEV design','Предложение для DEV');
+          title.textContent=tr('Proposed design for ','Предложение для окружения ')+edge.environment;
           const details=document.createElement('details');
           const summary=document.createElement('summary');
           summary.textContent=tr('Proposal details','Подробности предложения');
           const raw=document.createElement('pre');
           raw.textContent=JSON.stringify(edge.design,null,2);
           details.append(summary,raw);
-          proposed.append(title,designMatches(edge.matches),details);
+          proposed.append(title,designMatches(edge.matches,null,edge.environment),details);
         } else proposed.textContent = label+' · '+target+'\n'+JSON.stringify(edge,null,2);
         container.append(proposed);
         if (!compared) {
@@ -1888,10 +1896,10 @@
         };
         container.append(checks);
         if (!compared) {
-        if (env==='DEV' && !result.proposals.some(p=>p.operation==='ADD_DEV_INTEGRATION')) {
+        if (!result.proposals.some(p=>p.operation==='ADD_DEV_INTEGRATION')) {
           window.SDDP.api(projectBase()+'/features').then(features=>{
             if (features.design && spec===activeSpec && $('baselines').value===id && container.contains(checks))
-              devDesignForm(container,route,activeSpec,id,graph,apis);
+              devDesignForm(container,route,activeSpec,id,graph,apis,env);
           }).catch(()=>{});
         }
         architectureBlockForm(container,id,graph,apis);

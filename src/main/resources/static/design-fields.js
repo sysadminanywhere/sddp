@@ -7,6 +7,7 @@
     ['requestSchema','Request schema (JSON)','Схема запроса (JSON)'],
     ['responseSchema','Response schema (JSON)','Схема ответа (JSON)'],
     ['host','Host','Хост',253],['port','Port','Порт'],['path','Path','Путь',512],
+    ['mappingRules','Mapping rules (JSON)','Правила маппинга (JSON)'],
     ['assumptions','Assumptions','Допущения',2000],
   ];
   const identifiers = [
@@ -75,17 +76,17 @@
   function append(form, design, matching=false, evidence) {
     for (const [name,en,ru,limit] of fields) {
       const label=document.createElement('label');
-      const isSchema=name.endsWith('Schema');
-      const field=document.createElement(isSchema || name==='assumptions' ? 'textarea' : 'input');
+      const isJson=name.endsWith('Schema') || name==='mappingRules';
+      const field=document.createElement(isJson || name==='assumptions' ? 'textarea' : 'input');
       field.name=name;
-      field.required=!['responseSchema','assumptions'].includes(name);
+      field.required=!['responseSchema','assumptions','mappingRules'].includes(name);
       if (limit) field.maxLength=limit;
       if (name==='port') {
         field.type='number';
         field.min='1';
         field.max='65535';
       }
-      field.value=isSchema ? (design[name] ? JSON.stringify(design[name],null,2) : '') : (design[name] ?? '');
+      field.value=isJson ? (design[name] ? JSON.stringify(design[name],null,2) : '') : (design[name] ?? '');
       label.append(tr(en,ru),field);
       form.append(label);
       if (evidenceFields[name]) showEvidence(form,evidence,evidenceFields[name]);
@@ -118,6 +119,10 @@
       if (data.has(key)) design[key]=design[key].trim() ? window.SDDP.parseJson(design[key],key) : null;
     }
     if (data.has('port')) design.port=Number(design.port);
+    if (data.has('mappingRules')) {
+      const text=design.mappingRules.trim();
+      design.mappingRules=text ? window.SDDP.parseJson(text,'mappingRules') : undefined;
+    }
     for (const [key] of identifiers) {
       const id=data.has(key) ? data.get(key).trim() : original[key];
       if (id) design[key]=id;
