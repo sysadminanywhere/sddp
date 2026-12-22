@@ -2,7 +2,11 @@ import {readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const datasetPath=process.argv[2];
+const args=process.argv.slice(2);
+const validateOnly=args[0]==='--validate-only';
+const [datasetPath,...extraArgs]=validateOnly ? args.slice(1) : args;
+if (extraArgs.length || datasetPath?.startsWith('--'))
+  throw Error('Usage: node scripts/compare-knowledge-search.mjs [--validate-only] [dataset.json]');
 const dataset=datasetPath ? JSON.parse(readFileSync(datasetPath,'utf8')) : null;
 const base=datasetPath ? dirname(resolve(datasetPath)) : fileURLToPath(new URL('../',import.meta.url));
 if (datasetPath && (!Array.isArray(dataset?.documents) || !Array.isArray(dataset?.questions)))
@@ -10,7 +14,13 @@ if (datasetPath && (!Array.isArray(dataset?.documents) || !Array.isArray(dataset
 const documents=dataset?.documents ?? ['docs/AIRGAP.md','docs/E11_OPERATIONAL_ACCEPTANCE.md','docs/ADR-001-specifications.md',
   'docs/OPENAPI_COMPATIBILITY.md','TECHNICAL.md'];
 function readPassages(file) {
-  const markdown=readFileSync(resolve(base,file),'utf8');
+  let markdown;
+  try {
+    markdown=readFileSync(resolve(base,file),'utf8');
+  } catch (error) {
+    if (error.code==='ENOENT' || error.code==='ENOTDIR') throw Error('Missing document: '+file);
+    throw Error('Cannot read document: '+file+' ('+error.code+')');
+  }
   const sections=[];
   let title='', lines=[], fence;
   for (const line of markdown.split(/\r?\n/)) {
@@ -31,23 +41,6 @@ function readPassages(file) {
   if (title && lines.some(line=>line.trim())) sections.push({file,title,text:lines.join('\n')});
   return sections;
 }
-const passages=documents.flatMap(readPassages);
-const tokens=value=>(value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(term=>term.length>2);
-const frequencies=new Map();
-for (const passage of passages) {
-  for (const token of new Set(tokens(passage.title+' '+passage.text)))
-    frequencies.set(token,(frequencies.get(token) ?? 0)+1);
-}
-function vector(text) {
-  const counts=new Map();
-  for (const token of tokens(text)) counts.set(token,(counts.get(token) ?? 0)+1);
-  const weights=new Map([...counts].map(([token,count])=>[
-    token,(1+Math.log(count))*(1+Math.log((1+passages.length)/(1+(frequencies.get(token) ?? 0))))
-  ]));
-  const length=Math.hypot(...weights.values());
-  return new Map([...weights].map(([token,weight])=>[token,weight/length]));
-}
-const embeddings=passages.map(passage=>vector(passage.title+' '+passage.title+' '+passage.text));
 const questions=dataset?.questions ?? [
   ['build Kafka clients in an isolated environment','docs/AIRGAP.md','Build and run the Kafka clients'],
   ['restore database after an upgrade','docs/AIRGAP.md','Update and restore'],
@@ -70,13 +63,55 @@ const questions=dataset?.questions ?? [
   ['Как подтвердить изменение связей в защищённом окружении?','TECHNICAL.md','Protected Environments'],
   ['Как восстановить PostgreSQL в отдельный том для проверки восстановления production?','TECHNICAL.md','Database backup and recovery']
 ];
-if (!passages.length || !questions.length) throw Error('Provide documents and labelled questions');
-for (const [question,file,title] of questions) {
-  if (typeof question!=='string' || !question.trim() || typeof title!=='string')
-    throw Error('Missing question or reference: '+file+' / '+title);
-  const matches=passages.filter(item=>item.file===file && item.title.toLowerCase()===title.toLowerCase());
-  if (matches.length!==1) throw Error('Missing or ambiguous reference: '+file+' / '+title);
+if (!documents.length || !questions.length) throw Error('Provide documents and labelled questions');
+const documentPaths=new Set();
+const passagesByFile=new Map();
+for (const [index,file] of documents.entries()) {
+  if (typeof file!=='string' || !file.trim())
+    throw Error('Expected a document path at documents entry '+(index+1));
+  const path=resolve(base,file);
+  const pathKey=process.platform==='win32' ? path.toLowerCase() : path;
+  if (documentPaths.has(pathKey)) throw Error('Duplicate document: '+file);
+  documentPaths.add(pathKey);
+  passagesByFile.set(file,readPassages(file));
 }
+const seenQuestions=new Map();
+for (const [index,row] of questions.entries()) {
+  const number=index+1;
+  if (!Array.isArray(row) || row.length!==3 || row.some(value=>typeof value!=='string' || !value.trim()))
+    throw Error('Question '+number+': expected [question, document, heading] with nonempty strings');
+  const [question,file,title]=row;
+  const key=question.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
+  if (seenQuestions.has(key))
+    throw Error('Duplicate question '+number+' (first occurrence: '+seenQuestions.get(key)+')');
+  seenQuestions.set(key,number);
+  const sections=passagesByFile.get(file);
+  if (!sections) throw Error('Question '+number+': document is not listed in documents: '+file);
+  const matches=sections.filter(item=>item.title.toLowerCase()===title.toLowerCase());
+  if (!matches.length) throw Error('Question '+number+': heading not found: '+file+' / '+title);
+  if (matches.length>1) throw Error('Question '+number+': ambiguous heading: '+file+' / '+title);
+}
+const passages=[...passagesByFile.values()].flat();
+if (validateOnly) {
+  console.log(JSON.stringify({valid:true,documents:documents.length,passages:passages.length,questions:questions.length}));
+  process.exit(0);
+}
+const tokens=value=>(value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(term=>term.length>2);
+const frequencies=new Map();
+for (const passage of passages) {
+  for (const token of new Set(tokens(passage.title+' '+passage.text)))
+    frequencies.set(token,(frequencies.get(token) ?? 0)+1);
+}
+function vector(text) {
+  const counts=new Map();
+  for (const token of tokens(text)) counts.set(token,(counts.get(token) ?? 0)+1);
+  const weights=new Map([...counts].map(([token,count])=>[
+    token,(1+Math.log(count))*(1+Math.log((1+passages.length)/(1+(frequencies.get(token) ?? 0))))
+  ]));
+  const length=Math.hypot(...weights.values());
+  return new Map([...weights].map(([token,weight])=>[token,weight/length]));
+}
+const embeddings=passages.map(passage=>vector(passage.title+' '+passage.title+' '+passage.text));
 let exactHits=0, cosineHits=0, exactReciprocal=0, cosineReciprocal=0;
 const semanticOrigin=process.env.SDDP_TEST_EMBED_ORIGIN;
 const semanticModel=process.env.SDDP_TEST_EMBED_MODEL ?? 'all-minilm';
