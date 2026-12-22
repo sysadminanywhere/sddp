@@ -27,12 +27,15 @@ public class KnowledgeEmbeddingProvider {
     private final ObjectMapper json;
     private final URI endpoint;
     private final String model;
+    private final String revision;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER).build();
 
     public KnowledgeEmbeddingProvider(ObjectMapper json,
             @Value("${sddp.knowledge.embedding-endpoint:}") String address,
-            @Value("${sddp.knowledge.embedding-model:}") String model) {
+            @Value("${sddp.knowledge.embedding-model:}") String model,
+            @Value("${sddp.knowledge.embedding-revision:}") String revision) {
+        this.revision = revision.trim();
         this.json = json;
         this.model = model;
         endpoint = address.isBlank() ? null : URI.create(address);
@@ -49,7 +52,7 @@ public class KnowledgeEmbeddingProvider {
     }
 
     String identity() {
-        return endpoint + "\n" + model;
+        return endpoint + "\n" + model + (revision.isEmpty() ? "" : "\nrevision=" + revision);
     }
 
     List<Float[]> embed(List<String> input) {

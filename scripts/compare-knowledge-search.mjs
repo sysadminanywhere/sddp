@@ -1,3 +1,4 @@
+import {readPassages} from './knowledge-passages.mjs';
 import {readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -13,34 +14,6 @@ if (datasetPath && (!Array.isArray(dataset?.documents) || !Array.isArray(dataset
   throw Error('Dataset must contain documents and questions arrays');
 const documents=dataset?.documents ?? ['docs/AIRGAP.md','docs/E11_OPERATIONAL_ACCEPTANCE.md','docs/ADR-001-specifications.md',
   'docs/OPENAPI_COMPATIBILITY.md','TECHNICAL.md'];
-function readPassages(file) {
-  let markdown;
-  try {
-    markdown=readFileSync(resolve(base,file),'utf8');
-  } catch (error) {
-    if (error.code==='ENOENT' || error.code==='ENOTDIR') throw Error('Missing document: '+file);
-    throw Error('Cannot read document: '+file+' ('+error.code+')');
-  }
-  const sections=[];
-  let title='', lines=[], fence;
-  for (const line of markdown.split(/\r?\n/)) {
-    const marker=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (marker) {
-      if (!fence) fence=marker[1];
-      else if (marker[1][0]===fence[0] && marker[1].length>=fence.length && !marker[2].trim()) fence=undefined;
-    }
-    const heading=!fence && line.match(/^#{1,4} (.+)$/);
-    if (heading) {
-      if (title && lines.some(line=>line.trim())) sections.push({file,title,text:lines.join('\n')});
-      title=heading[1];
-      lines=[];
-    } else {
-      lines.push(line);
-    }
-  }
-  if (title && lines.some(line=>line.trim())) sections.push({file,title,text:lines.join('\n')});
-  return sections;
-}
 const questions=dataset?.questions ?? [
   ['build Kafka clients in an isolated environment','docs/AIRGAP.md','Build and run the Kafka clients'],
   ['restore database after an upgrade','docs/AIRGAP.md','Update and restore'],
@@ -73,7 +46,7 @@ for (const [index,file] of documents.entries()) {
   const pathKey=process.platform==='win32' ? path.toLowerCase() : path;
   if (documentPaths.has(pathKey)) throw Error('Duplicate document: '+file);
   documentPaths.add(pathKey);
-  passagesByFile.set(file,readPassages(file));
+  passagesByFile.set(file,readPassages(base,file));
 }
 const seenQuestions=new Map();
 for (const [index,row] of questions.entries()) {

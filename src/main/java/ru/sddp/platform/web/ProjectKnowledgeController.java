@@ -105,13 +105,14 @@ public class ProjectKnowledgeController {
         projects.require(projectId);
         var status=semantic.status(projectId);
         var policy=permissions.getIfAvailable();
-        return Map.of("enabled",status.enabled(),"pending",status.pending(),"total",status.total(),
+        return Map.of("jobState",semantic.jobState(projectId),"enabled",status.enabled(),"pending",status.pending(),"total",status.total(),
             "canRefresh",status.enabled() && (policy==null || policy.hasPermission(auth,projectId.toString(),"design")));
     }
 
     @PostMapping("/semantic")
-    public ProjectSemanticSearch.Status refreshSemantic(@PathVariable UUID projectId) {
+    public ProjectSemanticSearch.Status refreshSemantic(@PathVariable UUID projectId,
+            @RequestParam(defaultValue="REFRESH") ProjectSemanticSearch.Action action) {
         projects.require(projectId);
-        return semantic.refresh(projectId);
+        return semantic.refresh(projectId,action);
     }
 }

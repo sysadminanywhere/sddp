@@ -2100,21 +2100,39 @@
   $('knowledge-mode').replaceChildren(new Option(tr('Text','Текстовый'),'TEXT'),
     new Option(tr('Semantic','Семантический'),'SEMANTIC'));
   $('knowledge-refresh').textContent=tr('Refresh semantic index','Обновить семантический индекс');
-  $('knowledge-refresh').onclick=async ()=>{
+  $('knowledge-rebuild').textContent=tr('Rebuild index','Перестроить индекс');
+  $('knowledge-cancel').textContent=tr('Stop indexing','Остановить индексацию');
+  let monitor=0;
+  async function semanticJob(action) {
     const project=projectBase();
-    $('knowledge-refresh').disabled=true;
-    $('knowledge-submit').disabled=true;
+    const current=++monitor;
+    let showProgress=Boolean(action);
+    const endpoint=project+'/knowledge/semantic';
     try {
-      let state;
-      do {
-        state=await (await request(project+'/knowledge/semantic',{method:'POST'})).json();
-        feedback(tr('Indexed passages','Проиндексировано фрагментов')+' '+(state.total-state.pending)+' / '+state.total);
-      } while (state.pending>0 && project===projectBase());
-    } catch(e) { feedback(e.message); }
-    finally {
-      $('knowledge-refresh').disabled=false;
-      $('knowledge-submit').disabled=false;
-    }
+      if (action) await request(endpoint+'?action='+action,{method:'POST'});
+      while (current===monitor && project===projectBase()) {
+        const state=await (await request(endpoint)).json();
+        if (current!==monitor || project!==projectBase()) return;
+        const running=state.jobState==='RUNNING';
+        $('knowledge-mode').hidden=!state.enabled;
+        $('knowledge-refresh').hidden=$('knowledge-rebuild').hidden=!state.canRefresh || running;
+        $('knowledge-cancel').hidden=!state.canRefresh || !running;
+        if (state.jobState==='FAILED') feedback(tr('Indexing failed. Retry refresh.','Ошибка индексации. Повторите обновление.'));
+        else if (showProgress || running) {
+          showProgress=true;
+          feedback(tr('Indexed passages','Проиндексировано фрагментов')+' '+(state.total-state.pending)+' / '+state.total);
+        }
+        if (!running) return;
+        await new Promise(resolve=>setTimeout(resolve,2000));
+      }
+    } catch(e) { if (current===monitor) feedback(e.message); }
+  }
+  $('knowledge-refresh').onclick=()=>semanticJob('START');
+  $('knowledge-cancel').onclick=()=>semanticJob('CANCEL');
+  $('knowledge-rebuild').onclick=()=>{
+    if (confirm(tr('Clear this project index and rebuild it? Search will be unavailable until completion.',
+      'Удалить индекс проекта и построить заново? До завершения семантический поиск будет недоступен.')))
+      semanticJob('REBUILD');
   };
   $('knowledge-search').onsubmit=async event=>{
     event.preventDefault();
@@ -2129,6 +2147,8 @@
       let results;
       if (semantic) {
         const response=await window.SDDP.sessionFetch(project+'/knowledge/search?mode=SEMANTIC&q='+q);
+        if (response.status===422) throw Error(tr('Model dimensions changed. Rebuild the index.',
+          'Размерность модели изменилась. Перестройте индекс.'));
         if (response.status===409) throw Error(tr('Refresh the semantic index and try again.',
           'Обновите семантический индекс и повторите поиск.'));
         if (!response.ok) throw Error(await window.SDDP.errorMessage(response));
@@ -2208,10 +2228,7 @@
   onReady(() => {
     if (!requireProject()) return;
     base = projectBase() + '/specifications';
-    request(projectBase()+'/knowledge/semantic').then(response=>response.json()).then(status=>{
-      $('knowledge-mode').hidden=!status.enabled;
-      $('knowledge-refresh').hidden=!status.canRefresh;
-    }).catch(()=>{});
+    semanticJob();
     $('back').href = projectUrl();
     $('architecture').textContent = tr('Architecture history','История архитектуры');
     $('ai-heading').textContent = tr('AI skills','Навыки AI');

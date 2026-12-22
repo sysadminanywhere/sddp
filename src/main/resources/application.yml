@@ -55,6 +55,8 @@ sddp:
     collaboration-enabled: true
   knowledge:
     embedding-endpoint: ${SDDP_KNOWLEDGE_EMBEDDING_ENDPOINT:}
+    embedding-revision: ${SDDP_KNOWLEDGE_EMBEDDING_REVISION:}
+    ranking: ${SDDP_KNOWLEDGE_RANKING:ARRAY}
     embedding-model: ${SDDP_KNOWLEDGE_EMBEDDING_MODEL:}
   audit:
     retention-days: ${SDDP_AUDIT_RETENTION_DAYS:90}
