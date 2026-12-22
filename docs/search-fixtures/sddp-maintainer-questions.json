@@ -1,0 +1,30 @@
+{
+  "documents": [
+    "../../TECHNICAL.md",
+    "../../README.md",
+    "../E4_IDP_ACCEPTANCE.md",
+    "../ROADMAP_1.0.md"
+  ],
+  "questions": [
+    ["Как узнать, какие связи добавились или изменились между DEV и STAGE, не перенося их?", "../../TECHNICAL.md", "Comparison"],
+    ["При переносе связей из DEV нужно оставить уже настроенные связи назначения. Какой режим выбрать?", "../../TECHNICAL.md", "Copy"],
+    ["Если выгрузить только DEV, попадут ли в файл сервисы, которые в этом окружении пока не связаны?", "../../TECHNICAL.md", "Topology Snapshot v1"],
+    ["Какой сигнал от редактора получает хост после перетаскивания узла и кто записывает новые координаты?", "../../TECHNICAL.md", "Events (bundle → window)"],
+    ["Куда смотреть, когда на схеме связь подсвечена и обязательные поля получателя остались без значения?", "../../TECHNICAL.md", "Validation (host-side)"],
+    ["Какие аргументы получает исполняемый файл транспортного плагина при старте?", "../../TECHNICAL.md", "Plugin Framework"],
+    ["Как отлаживать HTTP 502, если контейнер генератора завершился с ненулевым кодом?", "../../TECHNICAL.md", "PluginGenerationException"],
+    ["У песочницы генератора Docker отключён сетевой доступ? Какой предел на количество файлов в результате?", "../../TECHNICAL.md", "DockerPluginExecutor (`@Profile(\"docker\")`)"],
+    ["Откуда в Kubernetes приложение получает архив результата генерации и удаляет ли оно временный Job?", "../../TECHNICAL.md", "KubernetesJobPluginExecutor (`@Profile(\"k8s\")`)"],
+    ["Which ports should I open for automatic TLS certificates, and how do I check that the application port is private?", "../../TECHNICAL.md", "HTTPS gateway (optional)"],
+    ["React Flow bundle not built", "../../TECHNICAL.md", "Troubleshooting"],
+    ["What code generation input pins the target environment and artifact version when building an imported project offline?", "../../TECHNICAL.md", "Built-in Generator (FreeMarker)"],
+    ["Где заново запустить подсказки первого визита и на каком языке они появятся?", "../../README.md", "Quick Start (local development)"],
+    ["Что отправится поставщику ИИ из выбранных связей и откуда берутся сведения об их версиях?", "../../README.md", "Experimental specification editor"],
+    ["Как разложить права на проекты по токенам для API и браузера и что выдать администратору?", "../E4_IDP_ACCEPTANCE.md", "Учётные записи и матрица"],
+    ["Как доказать, что после изменения прав нужно сравнить новый сеанс со старым, и какие данные записать при отзыве?", "../E4_IDP_ACCEPTANCE.md", "Обновление грантов и отзыв"],
+    ["Есть ли зафиксированные результаты в Edge для сборщика и проектировщика и что стало с временным клиентом?", "../E4_IDP_ACCEPTANCE.md", "Результат приёмки"],
+    ["Какой артефакт приносит версию генератора и контрольные суммы после сборки интеграции?", "../ROADMAP_1.0.md", "Версионированный Java-артефакт"],
+    ["Почему первый тег пилота сохранился, хотя релизный образ пришлось опубликовать следующей версией?", "../ROADMAP_1.0.md", "0.5.0 — пилот изолированной поставки REST и Kafka"],
+    ["Какой digest был проверен у опубликованного Docker-образа 0.5.1 и где искать страницу релиза?", "../ROADMAP_1.0.md", "0.5.1 — публикация пилота с исправлением Trivy"]
+  ]
+}
