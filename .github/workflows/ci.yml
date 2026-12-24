@@ -37,4 +37,4 @@ jobs:
         run: mvn -B test -Dtest='!*IntegrationTest,*Postgres*Test,*Kubernetes*Test,*Docker*Test' 2>&1 | tail -20
 
       - name: Verify test results
-        run: mvn -B test -q 2>&1 | grep -E "Tests run:|BUILD"
+        run: mvn -B test 2>&1 | findstr "BUILD"
