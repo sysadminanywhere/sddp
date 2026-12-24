@@ -30,11 +30,11 @@ jobs:
             ${{ runner.os }}-maven
 
       - name: Compile with Maven
-        run: mvn --batch mode --errors compile
+        run: mvn -B --errors compile
 
       - name: Run unit tests (offline mode)
         # Skip Docker/Kafka/Postgres integration tests that require external services
-        run: mvn --batch mode test -Dtest='!*IntegrationTest,*Postgres*Test,*Kubernetes*Test,*Docker*Test' 2>&1 | tail -20
+        run: mvn -B test -Dtest='!*IntegrationTest,*Postgres*Test,*Kubernetes*Test,*Docker*Test' 2>&1 | tail -20
 
       - name: Verify test results
-        run: mvn --batch mode test -q 2>&1 | grep -E "Tests run:|BUILD"
+        run: mvn -B test -q 2>&1 | grep -E "Tests run:|BUILD"
