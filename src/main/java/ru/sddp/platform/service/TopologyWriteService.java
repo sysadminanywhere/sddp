@@ -39,16 +39,63 @@ public class TopologyWriteService {
                                         boolean confirmProtected) {
         Project project = projects.require(projectId);
         String environment = environments.requireWritable(projectId, request.environment(), confirmProtected).getCode();
-        validateTransport(environment, request.transportType(), request.connectionSettings(), request.mappingRules());
-        ServiceNode source = catalog.requireService(projectId, request.sourceServiceId());
-        ServiceNode target = catalog.requireService(projectId, request.targetServiceId());
-        if (source.getId().equals(target.getId())) throw new IllegalArgumentException("Source and target service must differ");
-        ServiceApi sourceApi = resolveApi(request.sourceApiId(), source.getId(), "Source");
-        ServiceApi targetApi = requireApi(request.targetApiId(), target.getId(), "Target");
-        TopologyConnection connection = new TopologyConnection(project, environment, source, target,
-            sourceApi, targetApi, request.transportType(), request.connectionSettings(), request.mappingRules());
+        var connection = planConnection(project, environment, request, java.util.Map.of());
         connections.save(connection);
         return edge(connection);
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewConnection(UUID projectId, UUID localId, TopologyRequests.CreateConnectionRequest request,
+                                             java.util.Map<UUID,ServiceApi> drafts) {
+        return previewConnection(projectId, localId, request, drafts, java.util.Map.of());
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewConnection(UUID projectId, UUID localId, TopologyRequests.CreateConnectionRequest request,
+                                             java.util.Map<UUID,ServiceApi> drafts, java.util.Map<UUID,ServiceNode> nodes) {
+        var project = projects.require(projectId);
+        String env = environments.require(projectId, request.environment()).getCode();
+        var c = planConnection(project, env, request, drafts, nodes);
+        return new ApiModels.Edge(localId, request.sourceServiceId(), request.targetServiceId(),
+            request.sourceApiId(), request.targetApiId(), apiLabel(c.getSourceApi()), apiLabel(c.getTargetApi()),
+            c.getTransportType(), c.getConnectionSettings(), c.getMappingRules());
+    }
+
+    private TopologyConnection planConnection(Project project, String environment,
+            TopologyRequests.CreateConnectionRequest request, java.util.Map<UUID,ServiceApi> drafts) {
+        return planConnection(project, environment, request, drafts, java.util.Map.of());
+    }
+
+    private TopologyConnection planConnection(Project project, String environment,
+            TopologyRequests.CreateConnectionRequest request, java.util.Map<UUID,ServiceApi> drafts,
+            java.util.Map<UUID,ServiceNode> nodes) {
+        UUID projectId = project.getId();
+        validateTransport(environment, request.transportType(), request.connectionSettings(), request.mappingRules());
+        ServiceNode source = nodes.get(request.sourceServiceId());
+        if (source == null) source = catalog.requireService(projectId, request.sourceServiceId());
+        ServiceNode target = nodes.get(request.targetServiceId());
+        if (target == null) target = catalog.requireService(projectId, request.targetServiceId());
+        if (source.getId().equals(target.getId())) throw new IllegalArgumentException("Source and target service must differ");
+        ServiceApi sourceApi = request.sourceApiId() == null ? null : plannedApi(request.sourceApiId(), source.getId(), "Source", drafts);
+        ServiceApi targetApi = plannedApi(request.targetApiId(), target.getId(), "Target", drafts);
+        return new TopologyConnection(project, environment, source, target,
+            sourceApi, targetApi, request.transportType(), request.connectionSettings(), request.mappingRules());
+    }
+
+    private ServiceApi plannedApi(UUID id, UUID service, String side, java.util.Map<UUID,ServiceApi> drafts) {
+        var draft = drafts.get(id);
+        if (draft == null) return requireApi(id,service,side);
+        if (!draft.getService().getId().equals(service)) throw new IllegalArgumentException("Invalid draft API owner");
+        return draft;
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewMapping(UUID projectId, UUID id, JsonNode mapping) {
+        var c = requireConnection(projectId,id);
+        connectionValidator.validate(c.getEnvironment(),c.getTransportType(),c.getConnectionSettings(),mapping);
+        return new ApiModels.Edge(id,c.getSource().getId(),c.getTarget().getId(),apiId(c.getSourceApi()),
+            apiId(c.getTargetApi()),apiLabel(c.getSourceApi()),apiLabel(c.getTargetApi()),c.getTransportType(),
+            c.getConnectionSettings(),mapping);
     }
 
     @Transactional
@@ -74,15 +121,57 @@ public class TopologyWriteService {
         var connection = connections.lockByIdAndProjectId(connectionId, projectId)
             .orElseThrow(() -> new ResourceNotFoundException("Connection not found: " + connectionId));
         environments.requireWritable(projectId, connection.getEnvironment(), confirmProtected);
+        var plan = planRebind(connection, request);
+        connection.update(connection.getEnvironment(), connection.getSource(), connection.getTarget(), connection.getSourceApi(),
+            plan.target(), connection.getTransportType(), plan.settings(), plan.mapping());
+        return edge(connection);
+    }
+
+    private record RebindPlan(ServiceApi target, JsonNode settings, JsonNode mapping) {}
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewRebind(UUID projectId, UUID connectionId,
+                                        TopologyRequests.RebindTargetVersionRequest request) {
+        var connection = requireConnection(projectId, connectionId);
+        var plan = planRebind(connection, request);
+        return new ApiModels.Edge(connectionId, connection.getSource().getId(), connection.getTarget().getId(),
+            apiId(connection.getSourceApi()), plan.target().getId(), apiLabel(connection.getSourceApi()),
+            apiLabel(plan.target()), connection.getTransportType(), plan.settings(), plan.mapping());
+    }
+
+    @Transactional(readOnly=true)
+    public ApiModels.Edge previewDesignRebind(UUID projectId,UUID connectionId,UUID previousApiId,UUID nextApiId,
+                                             ServiceApi draft,JsonNode settings,JsonNode mapping) {
+        var connection=requireConnection(projectId,connectionId);
+        var previous=expectedTarget(connection,previousApiId);
+        var next=plannedApi(nextApiId,connection.getTarget().getId(),"Target",
+            draft==null ? java.util.Map.of() : java.util.Map.of(nextApiId,draft));
+        var plan=planRebind(connection,previous,next,mapping,settings);
+        return new ApiModels.Edge(connectionId,connection.getSource().getId(),connection.getTarget().getId(),
+            apiId(connection.getSourceApi()),nextApiId,apiLabel(connection.getSourceApi()),apiLabel(next),
+            connection.getTransportType(),plan.settings(),plan.mapping());
+    }
+
+    private RebindPlan planRebind(TopologyConnection connection, TopologyRequests.RebindTargetVersionRequest request) {
+        var previous=expectedTarget(connection,request.expectedTargetApiId());
+        var next = requireApi(request.targetApiId(), connection.getTarget().getId(), "Target");
+        return planRebind(connection,previous,next,request.mappingRules(),null);
+    }
+
+    private ServiceApi expectedTarget(TopologyConnection connection,UUID expected) {
         var previous = connection.getTargetApi();
-        if (previous == null || !previous.getId().equals(request.expectedTargetApiId())) {
+        if (previous == null || !previous.getId().equals(expected)) {
             throw new CompatibilityViolationException("The connection target changed. Reload the connection and retry.");
         }
-        var next = requireApi(request.targetApiId(), connection.getTarget().getId(), "Target");
+        return previous;
+    }
+
+    private RebindPlan planRebind(TopologyConnection connection,ServiceApi previous,ServiceApi next,
+                                 JsonNode requestedMapping,JsonNode requestedSettings) {
         if (!previous.getName().equals(next.getName()) || previous.getPattern() != next.getPattern()) {
             throw new CompatibilityViolationException("Choose another version of the same target operation");
         }
-        JsonNode mapping = request.mappingRules() == null ? connection.getMappingRules() : request.mappingRules();
+        JsonNode mapping=requestedMapping==null ? connection.getMappingRules() : requestedMapping;
         JsonNode sourceSchema = connection.getSourceApi() == null ? null : connection.getSourceApi().getRequestSchema();
         connectionValidator.validateVersionMapping(previous.getRequestSchema(), sourceSchema, next.getRequestSchema(), mapping);
         if (mapping != null && !mapping.isNull()) {
@@ -94,11 +183,11 @@ public class TopologyWriteService {
             normalized.put("target_api", apiLabel(next));
             mapping = normalized;
         }
-        JsonNode settings = rebindSettings(connection, previous, next);
+        JsonNode settings=requestedSettings==null ? rebindSettings(connection,previous,next) : requestedSettings;
+        if (requestedSettings!=null && "REST".equals(connection.getTransportType()) && next.getHttpOperation()!=null)
+            validateRebindEndpoint(next,settings.path("target_endpoint").asText());
         validateTransport(connection.getEnvironment(), connection.getTransportType(), settings, mapping);
-        connection.update(connection.getEnvironment(), connection.getSource(), connection.getTarget(), connection.getSourceApi(),
-            next, connection.getTransportType(), settings, mapping);
-        return edge(connection);
+        return new RebindPlan(next, settings, mapping);
     }
 
     private JsonNode rebindSettings(TopologyConnection connection, ServiceApi previous, ServiceApi next) {
@@ -108,10 +197,13 @@ public class TopologyWriteService {
         if (previous.getHttpOperation() != null && endpoint.equals(previous.getHttpOperation().path())) {
             return ((ObjectNode) settings.deepCopy()).put("target_endpoint", "/");
         }
-        if (!"/".equals(endpoint) && !HttpOperation.placeholders(endpoint).equals(HttpOperation.placeholders(next.getHttpOperation().path()))) {
-            throw new CompatibilityViolationException("The custom endpoint needs the new operation's path parameters");
-        }
+        validateRebindEndpoint(next,endpoint);
         return settings;
+    }
+
+    private void validateRebindEndpoint(ServiceApi next,String endpoint) {
+        if (!"/".equals(endpoint) && !HttpOperation.placeholders(endpoint).equals(HttpOperation.placeholders(next.getHttpOperation().path())))
+            throw new CompatibilityViolationException("The custom endpoint needs the new operation's path parameters");
     }
 
     @Transactional

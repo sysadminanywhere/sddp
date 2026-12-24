@@ -117,8 +117,10 @@ public class CodeGenerationService {
             .map(parameter -> Map.of("name", parameter.name(), "required", parameter.required())).toList();
         var query = http.parameters().stream().filter(parameter -> "query".equals(parameter.in()))
             .map(parameter -> Map.of("name", parameter.name(), "required", parameter.required(), "encoding", parameter.encoding().name())).toList();
+        var idempotency=http.parameters().stream().filter(parameter -> "header".equals(parameter.in())).findFirst();
         return Map.of("method", http.method(), "hasBody", http.requestBody(), "bodyRequired", http.bodyRequired(),
             "pathParameters", path, "queryParameters", query,
+            "idempotency",idempotency.isPresent(),"idempotencyRequired",idempotency.map(HttpOperation.Parameter::required).orElse(false),
             "structuredQuery", http.parameters().stream().anyMatch(parameter -> parameter.encoding() != HttpOperation.Encoding.SCALAR),
             "formBody", HttpOperation.FORM.equals(http.bodyContentType()), "bracketFormFields", http.bracketFormFields());
     }

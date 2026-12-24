@@ -26,9 +26,44 @@ management:
       exposure:
         include: health,info,metrics
 sddp:
+  delivery:
+    project: ${SDDP_DELIVERY_PROJECT:}
+    git-provider: ${SDDP_DELIVERY_GIT_PROVIDER:GITLAB}
+    issue-provider: ${SDDP_DELIVERY_ISSUE_PROVIDER:YOUTRACK}
+    jira-user: ${SDDP_DELIVERY_JIRA_USER:}
+    gitlab-url: ${SDDP_DELIVERY_REPO_URL:${SDDP_DELIVERY_GITLAB_URL:}}
+    gitlab-repository: ${SDDP_DELIVERY_REPOSITORY:${SDDP_DELIVERY_GITLAB_REPOSITORY:}}
+    gitlab-branch: ${SDDP_DELIVERY_BRANCH:${SDDP_DELIVERY_GITLAB_BRANCH:main}}
+    gitlab-token: ${SDDP_DELIVERY_REPO_TOKEN:${SDDP_DELIVERY_GITLAB_TOKEN:}}
+    youtrack-url: ${SDDP_DELIVERY_TRACKER_URL:${SDDP_DELIVERY_YOUTRACK_URL:}}
+    youtrack-project: ${SDDP_DELIVERY_TRACKER_PROJECT:${SDDP_DELIVERY_YOUTRACK_PROJECT:}}
+    youtrack-token: ${SDDP_DELIVERY_TRACKER_TOKEN:${SDDP_DELIVERY_YOUTRACK_TOKEN:}}
+  mcp:
+    server-enabled: ${SDDP_MCP_SERVER_ENABLED:false}
+    endpoint: ${SDDP_MCP_ENDPOINT:}
+    project: ${SDDP_MCP_PROJECT:}
+    repository: ${SDDP_MCP_REPOSITORY:}
+    path-prefix: ${SDDP_MCP_PATH_PREFIX:}
+    token: ${SDDP_MCP_TOKEN:}
+  ai:
+    mode: ${SDDP_AI_MODE:DISABLED}
+    endpoint: ${SDDP_AI_ENDPOINT:}
+    model: ${SDDP_AI_MODEL:}
+    token: ${SDDP_AI_TOKEN:}
+  specifications:
+    enabled: true
+    collaboration-enabled: true
+  knowledge:
+    embedding-endpoint: ${SDDP_KNOWLEDGE_EMBEDDING_ENDPOINT:}
+    embedding-revision: ${SDDP_KNOWLEDGE_EMBEDDING_REVISION:}
+    ranking: ${SDDP_KNOWLEDGE_RANKING:ARRAY}
+    embedding-model: ${SDDP_KNOWLEDGE_EMBEDDING_MODEL:}
   audit:
     retention-days: ${SDDP_AUDIT_RETENTION_DAYS:90}
   security:
     oidc:
       enabled: ${SDDP_OIDC_ENABLED:false}
       issuer-uri: ${SDDP_OIDC_ISSUER_URI:}
+      browser-enabled: ${SDDP_OIDC_BROWSER_ENABLED:false}
+      client-id: ${SDDP_OIDC_CLIENT_ID:}
+      client-secret: ${SDDP_OIDC_CLIENT_SECRET:}

@@ -1,0 +1,17 @@
+{
+  "documents": ["public-operations.md"],
+  "questions": [
+    ["После выката новый образ падает. Как вернуть предыдущую версию приложения в кластере?", "public-operations.md", "Deployment rollback"],
+    ["How can automation tell that a Kubernetes release stopped making progress?", "public-operations.md", "Deployment progress"],
+    ["Почему в кластере больше нельзя вернуться к очень старой версии приложения?", "public-operations.md", "Deployment revision retention"],
+    ["Приложение в Docker стартует раньше, чем база начинает принимать подключения. Что изменить?", "public-operations.md", "Database readiness for Compose"],
+    ["What makes the API reconnect after an operator restarts its database with Compose?", "public-operations.md", "Restart Compose dependents"],
+    ["При остановке стека что завершится раньше: веб-сервис или его хранилище?", "public-operations.md", "Compose shutdown order"],
+    ["Мне передали бинарный бэкап pg_dump. Как загрузить его в существующую БД?", "public-operations.md", "Restore a PostgreSQL archive"],
+    ["How can I see which objects are inside a backup and restore only a subset?", "public-operations.md", "Inspect PostgreSQL archive contents"],
+    ["Восстановление резервной копии должно завершаться сразу при первой ошибке SQL. Как это включить?", "public-operations.md", "Fail fast on PostgreSQL restore errors"],
+    ["Ночной GitHub Actions запуск не появился в начале часа. Может ли это зависеть от нагрузки?", "public-operations.md", "Scheduled GitHub workflow delays"],
+    ["Will a cron workflow run if its YAML exists only on a feature branch?", "public-operations.md", "Default branch for scheduled GitHub workflows"],
+    ["Сотрудник, который менял cron в GitHub, уволился. Почему расписание могло перестать работать?", "public-operations.md", "Scheduled workflow actor"]
+  ]
+}

@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="api.title">API operation · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-page="api">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
       <a href="/index.html" data-i18n="nav.projects">Projects</a>
       <span class="breadcrumb-sep">/</span>
       <a id="breadcrumbProject" href="/project.html" data-i18n="service.breadcrumbProject">Project</a>
@@ -115,7 +116,7 @@
           </div>
         </section>
 
-        <div class="button-row">
+        <div class="button-row form-actions">
           <button id="saveApi" type="submit" data-i18n="api.create">Create API</button>
           <a id="cancelApi" class="button-link secondary" href="#" data-i18n="api.cancel">Cancel</a>
         </div>
@@ -134,7 +135,7 @@
           <input id="confirmDelete" type="checkbox" required>
           <span data-i18n="api.confirmDelete">I confirm the deletion of this API operation</span>
         </label>
-        <div class="button-row">
+        <div class="button-row form-actions">
           <button class="danger" type="submit" data-i18n="api.delete">Delete API</button>
           <a id="cancelDelete" class="button-link secondary" href="#" data-i18n="api.cancel">Cancel</a>
         </div>

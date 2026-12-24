@@ -1,0 +1,125 @@
+body[data-page="project"] .page { max-width: 1800px; padding: 0; }
+.project-workspace {
+  display: grid;
+  grid-template-columns: clamp(195px, 19vw, 272px) minmax(0, 1fr);
+  min-block-size: calc(100dvh - 72px);
+  align-items: start;
+  gap: 0;
+}
+.project-menu {
+  position: sticky;
+  top: 72px;
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  min-height: calc(100dvh - 72px);
+  padding: 22px 12px;
+  border: 0;
+  border-inline-end: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--sidebar);
+}
+.project-menu .tab {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 10px;
+  color: var(--text);
+  text-align: start;
+  white-space: normal;
+  text-decoration: none;
+  font-size: 15px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.project-menu .tab:hover { background: var(--surface-2); }
+.project-menu .tab[aria-current="page"] { color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+.project-menu-icon { width: 22px; text-align: center; font: 700 22px/1 system-ui; }
+.project-menu .project-menu-help { margin-top: 12px; }
+.project-menu .contextual-help { margin: 0 0 0 10px; }
+.project-content { min-width: 0; padding: clamp(18px, 2.4vw, 36px); }
+.project-heading { align-items: center; margin-bottom: 24px; }
+.project-heading h1 { font-size: clamp(27px, 3.2vw, 47px); letter-spacing: -.035em; overflow-wrap: anywhere; }
+.project-heading #overviewGraph { color: var(--accent); border-color: var(--accent); background: var(--surface); }
+.project-status { display: block; padding: 0 18px 12px; text-align: end; }
+.project-composition summary { color: var(--muted); cursor: pointer; font-size: 14px; }
+
+#overviewRfc { margin-top: 0; }
+.project-activity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.project-rfc-title { font-size: clamp(19px, 2.1vw, 31px); margin-block: 0 18px; }
+.project-rfc-title .badge { vertical-align: middle; }
+.project-rfc-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px 0 22px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+.project-rfc-steps li {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  border: 0;
+  padding: 0 4px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.project-rfc-steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 12px -50% auto 50%;
+  height: 3px;
+  background: var(--border);
+}
+.project-rfc-steps li.complete::after { background: var(--accent); }
+.project-step-marker {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 3px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+}
+.project-rfc-steps .complete .project-step-marker { background: var(--accent); border-color: var(--accent); color: var(--on-primary); }
+.project-rfc-steps [aria-current="step"] { color: var(--accent); font-weight: 700; }
+.project-rfc-steps [aria-current="step"] .project-step-marker { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--surface); background: var(--accent); }
+.project-rfc-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.project-rfc-action.needs-attention { background: var(--danger-soft); color: var(--danger); }
+.project-rfc-action .button-link { min-width: 112px; }
+
+@media (max-width: 740px) {
+  .project-workspace { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .project-menu {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    min-height: 0;
+    padding: 8px 12px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .project-menu .project-menu-help { margin-top: 0; }
+  .project-menu .contextual-help { margin: 0; }
+  .project-menu .tab { gap: 4px; padding: 7px; font-size: 13px; }
+  .project-rfc-steps { font-size: 13px; }
+}

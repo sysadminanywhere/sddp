@@ -1,0 +1,32 @@
+services:
+  app:
+    environment:
+      SDDP_OIDC_ENABLED: "true"
+      SDDP_OIDC_BROWSER_ENABLED: "true"
+      SDDP_OIDC_ISSUER_URI: http://dev-idp:18745
+      SDDP_OIDC_CLIENT_ID: sddp-test
+      SDDP_OIDC_CLIENT_SECRET: fixture
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      dev-idp:
+        condition: service_healthy
+  dev-idp:
+    image: node:22-alpine
+    command: ["node", "/qa/idp.mjs"]
+    environment:
+      SDDP_TEST_ORIGIN: http://127.0.0.1:8080
+      SDDP_TEST_IDP_BIND: 0.0.0.0
+      SDDP_TEST_IDP_ISSUER: http://dev-idp:18745
+      SDDP_TEST_IDP_BROWSER_ORIGIN: http://127.0.0.1:18748
+    ports:
+      - "127.0.0.1:18748:18745"
+    volumes:
+      - ./scripts/oidc-test-provider.mjs:/qa/idp.mjs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18745/jwks').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    networks:
+      - sddp-net

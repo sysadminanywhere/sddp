@@ -28,7 +28,7 @@ done
 # Create the kit next to its destination so it can be renamed after all checks succeed.
 work=$(mktemp -d -- "${destination}.tmp.XXXXXXXX")
 cleanup() {
-  rm -f -- "$work/images.tar" "$work/compose.yml" "$work/compose.airgap.yml" "$work/images.env" "$work/images.txt" "$work/AIRGAP.md" "$work/SHA256SUMS"
+  rm -f -- "$work/images.tar" "$work/compose.yml" "$work/compose.airgap.yml" "$work/images.env" "$work/images.txt" "$work/AIRGAP.md" "$work/E11_OPERATIONAL_ACCEPTANCE.md" "$work/measure-e11.mjs" "$work/SHA256SUMS"
   rmdir -- "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -37,11 +37,13 @@ printf '%s\n' "${images[@]}" > "$work/images.txt"
 cp "$root/docker-compose.prod.yml" "$work/compose.yml"
 cp "$root/deploy/compose.airgap.yml" "$work/compose.airgap.yml"
 cp "$root/docs/AIRGAP.md" "$work/AIRGAP.md"
+cp "$root/docs/E11_OPERATIONAL_ACCEPTANCE.md" "$work/E11_OPERATIONAL_ACCEPTANCE.md"
+cp "$root/scripts/measure-e11.mjs" "$work/measure-e11.mjs"
 printf 'IMAGE_NAME=%s\nIMAGE_TAG=%s\nSDDP_MAVEN_BUILDER_IMAGE=%s\nSDDP_POSTGRES_IMAGE=%s\n' \
   "$image_name" "$image_tag" "$builder_image" "$postgres_image" > "$work/images.env"
 (
   cd -- "$work"
-  sha256sum images.tar compose.yml compose.airgap.yml images.env images.txt AIRGAP.md > SHA256SUMS
+  sha256sum images.tar compose.yml compose.airgap.yml images.env images.txt AIRGAP.md E11_OPERATIONAL_ACCEPTANCE.md measure-e11.mjs > SHA256SUMS
 )
 mv -T -- "$work" "$destination"
 trap - EXIT

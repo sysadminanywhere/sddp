@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="connection.title">Connection · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-page="connection">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
       <a href="/index.html" data-i18n="nav.projects">Projects</a>
       <span class="breadcrumb-sep">/</span>
       <a id="breadcrumbProject" href="/project.html" data-i18n="service.breadcrumbProject">Project</a>
@@ -31,14 +32,14 @@
         <h2 id="editorTitle" data-i18n="connection.mode.create">New connection</h2>
         <span id="formBadge" class="badge">create</span>
       </div>
-      <p class="hint" data-i18n="project.connectionsHint">One connection describes one direction and one target service API operation. Mapping is configured in the connection editor.</p>
+      <p class="hint" id="connection-direction-help" data-i18n="project.connectionsHint">One connection describes one direction and one target service API operation. Mapping is configured in the connection editor.</p>
       <form id="connectionForm" class="form">
         <div class="form-row">
           <label><span data-i18n="project.source">Source</span><select id="sourceService" required></select></label>
           <label><span data-i18n="project.target">Target</span><select id="targetService" required></select></label>
         </div>
         <div class="form-row">
-          <label><span data-i18n="project.sourceApi">Source API</span><select id="sourceApi"><option value="" data-i18n="project.noSourceApiOption">No source API</option></select></label>
+          <label><span data-i18n="project.sourceApi">Source API</span><select id="sourceApi" aria-describedby="connection-direction-help"><option value="" data-i18n="project.noSourceApiOption">No source API</option></select></label>
           <label><span data-i18n="project.targetApi">Target API</span><select id="targetApi" required></select></label>
         </div>
         <div class="form-row">
@@ -86,7 +87,7 @@
           </label>
         </div>
 
-        <div class="button-row section-gap">
+        <div class="button-row form-actions section-gap">
           <button id="saveConnection" type="submit" data-i18n="connection.save.create">Create connection</button>
           <a id="cancelConnection" class="button-link secondary" href="#" data-i18n="common.cancel">Cancel</a>
         </div>
@@ -111,7 +112,7 @@
             <span id="confirmProtectedDeleteText"></span>
           </label>
         </div>
-        <div class="button-row">
+        <div class="button-row form-actions">
           <button class="danger" type="submit" data-i18n="connection.deleteAction">Delete connection</button>
           <a id="cancelDelete" class="button-link secondary" href="#" data-i18n="common.cancel">Cancel</a>
         </div>

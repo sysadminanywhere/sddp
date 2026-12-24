@@ -1,0 +1,18 @@
+{
+  "documents": [
+    "AIRGAP.md",
+    "ADR-001-specifications.md"
+  ],
+  "questions": [
+    [
+      "Какие материалы нужно передать на площадку до установки SDDP без доступа к интернету?",
+      "AIRGAP.md",
+      "Prepare the kit"
+    ],
+    [
+      "Как вернуться к прежней версии SDDP, если обновление в закрытом сегменте не удалось?",
+      "AIRGAP.md",
+      "Update and restore"
+    ]
+  ]
+}

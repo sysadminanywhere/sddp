@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="help.specificationsTitle">Specifications · SDDP</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/flow/graph.css">
+  <style>
+    .rfc-live-input { position:relative; display:block }
+    .rfc-live-input textarea { width:100% }
+    .rfc-cursor-layer { position:absolute; inset:0; overflow:hidden; pointer-events:none }
+    .rfc-cursor-mirror { position:absolute; left:0; top:0; display:block; box-sizing:border-box; white-space:pre-wrap; overflow-wrap:break-word; visibility:hidden }
+    .rfc-remote-cursor { position:absolute; width:0; border-left:2px solid currentColor }
+    .rfc-remote-cursor::before { content:''; position:absolute; width:5px; height:4px; background:currentColor }
+    #fields .tiptap { padding: 1rem; border: 1px solid var(--border); background: var(--surface); border-radius: .5rem; overflow-wrap:anywhere; overflow:auto }
+    #fields .tiptap:focus { outline: 2px solid var(--accent) }
+    #fields td, #fields th { border:1px solid var(--border); padding:.25rem .6rem }
+    #fields table { border-collapse:collapse }
+    #fields pre { white-space:pre-wrap }
+    #fields .comparison { border-left:3px solid var(--accent); padding-left:1rem }
+  </style>
+</head>
+<body data-page="specifications">
+  <div id="app-shell"></div>
+  <main class="page">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
+      <a href="/index.html" data-i18n="nav.projects">Projects</a>
+      <span class="breadcrumb-sep">/</span>
+      <a id="back"></a>
+    </nav>
+    <div class="page-head"><h1 id="heading"></h1></div>
+    <section class="card rfc-library" aria-labelledby="rfcLibraryTitle">
+      <div class="card-head"><h2 id="rfcLibraryTitle" data-i18n="specifications.documents">Project specifications</h2></div>
+      <form class="rfc-create" id="create">
+        <label><span data-i18n="specifications.documentTitle">Specification title</span><input id="title" maxlength="240" required></label>
+        <label><span data-i18n="specifications.template">Template</span><select id="template" aria-describedby="template-help"></select></label>
+        <button id="submit" disabled></button>
+      </form>
+      <p id="template-help" class="hint" data-i18n="help.template"></p>
+      <div id="list" class="button-row section-gap"></div>
+      <form id="knowledge-search" class="section-gap">
+        <label id="knowledge-label" for="knowledge-query"></label>
+        <div class="rfc-search-fields">
+          <input id="knowledge-query" type="search" minlength="2" maxlength="120" required>
+          <select id="knowledge-mode" hidden></select>
+          <button id="knowledge-submit"></button>
+          <button id="knowledge-refresh" type="button" class="secondary" hidden></button>
+          <button id="knowledge-rebuild" type="button" class="secondary" hidden></button>
+          <button id="knowledge-cancel" type="button" class="secondary" hidden></button>
+        </div>
+      </form>
+      <ul id="knowledge-results"></ul>
+    </section>
+    <p id="feedback" role="status"></p>
+    <section id="workspace" class="card section-gap" hidden>
+      <div class="card-head">
+        <div class="button-row"><h2 id="name"></h2><span id="document-status" class="badge"></span></div>
+        <div class="button-row"><select id="versions"></select><button id="reload" class="secondary"></button><button class="secondary" id="mode"></button><button class="secondary" id="export">Markdown ↓</button></div>
+      </div>
+      <div class="tabs" role="tablist" aria-label="RFC">
+        <button class="tab" type="button" id="specification-tab" role="tab" aria-controls="specification-panel"></button>
+        <button class="tab" type="button" id="architecture" role="tab" aria-controls="architecture-panel"></button>
+        <button class="tab" type="button" id="contracts-tab" role="tab" aria-controls="contracts-panel"></button>
+        <button class="tab" type="button" id="changes-tab" role="tab" aria-controls="changes-panel"></button>
+        <button class="tab" type="button" id="reviews-tab" role="tab" aria-controls="reviews-panel" hidden></button>
+      </div>
+      <div id="specification-panel" role="tabpanel" aria-labelledby="specification-tab">
+      <p class="hint" id="notice" role="status"></p>
+      <details id="ai-tools" hidden>
+        <summary id="ai-heading"></summary>
+        <p id="ai-destination"></p>
+        <div id="ai-form" class="button-row"></div>
+        <div id="ai-preview" aria-live="polite"></div>
+      </details>
+      <div class="button-row" id="collaboration-tools" hidden>
+        <button type="button" id="collaboration-start" class="secondary"></button>
+        <button type="button" id="collaboration-save" hidden></button>
+      </div>
+      <div id="fields" class="form section-gap"></div>
+      </div>
+      <div id="architecture-panel" role="tabpanel" aria-labelledby="architecture" hidden>
+        <div class="button-row">
+          <button id="capture"></button>
+          <select id="baselines"></select>
+          <button id="compare" class="secondary"></button>
+        </div>
+        <div id="differences" aria-live="polite"></div>
+        <div id="graph" data-readonly="true" style="height: 360px" hidden></div>
+      </div>
+      <div id="contracts-panel" role="tabpanel" aria-labelledby="contracts-tab" hidden></div>
+      <div id="changes-panel" role="tabpanel" aria-labelledby="changes-tab" hidden></div>
+      <div id="reviews-panel" role="tabpanel" aria-labelledby="reviews-tab" hidden></div>
+    </section>
+  </main>
+  <script src="/i18n.js"></script>
+  <script src="/common.js"></script>
+  <script src="/design-fields.js"></script>
+  <script src="/spec-editor/editor.js"></script>
+  <script src="/flow/graph.js"></script>
+  <script src="/specifications.js"></script>
+</body>
+</html>

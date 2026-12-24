@@ -8,52 +8,111 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.sddp.platform.api.ApiModels;
 import ru.sddp.platform.domain.ServiceApi;
 import ru.sddp.platform.domain.ServiceType;
-import ru.sddp.platform.domain.TopologyConnection;
 import ru.sddp.platform.repository.ServiceNodeRepository;
 import ru.sddp.platform.repository.TopologyConnectionRepository;
+import ru.sddp.platform.repository.ServiceApiRepository;
 import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
 public class IntermediateRepresentationBuilder {
+    interface TopologyReadView {
+        Collection<ApiModels.Edge> edges();
+        ServiceApi target(ApiModels.Edge edge);
+    }
+
     private static final Set<String> TRANSPORTS = Set.of("REST", "GRPC", "KAFKA", "RABBITMQ");
     private final ProjectService projectService;
     private final ServiceNodeRepository nodes;
     private final TopologyConnectionRepository connections;
     private final EnvironmentService environments;
+    private final ServiceApiRepository apis;
     private final ObjectMapper mapper;
     public IntermediateRepresentationBuilder(ProjectService p, ServiceNodeRepository n, TopologyConnectionRepository c,
-                                             EnvironmentService environments, ObjectMapper mapper) {
-        projectService=p; nodes=n; connections=c; this.environments=environments; this.mapper=mapper;
+                                             EnvironmentService environments, ObjectMapper mapper, ServiceApiRepository apis) {
+        projectService=p; nodes=n; connections=c; this.environments=environments; this.mapper=mapper; this.apis=apis;
     }
 
     @Transactional(readOnly = true)
     public ApiModels.IrManifest build(UUID projectId, String environment) {
+        return buildProjected(projectId, environment, List.of(), Map.of(), Set.of());
+    }
+
+    @Transactional(readOnly = true)
+    public ApiModels.IrManifest buildProjected(UUID projectId, String environment, List<ApiModels.Edge> proposals,
+                                               Map<UUID,ServiceApi> draftApis, Set<UUID> removed) {
+        return buildProjected(projectId, environment, proposals, draftApis, removed, List.of());
+    }
+
+    @Transactional(readOnly = true)
+    public ApiModels.IrManifest buildProjected(UUID projectId, String environment, List<ApiModels.Edge> proposals,
+            Map<UUID,ServiceApi> draftApis, Set<UUID> removed, Collection<ru.sddp.platform.domain.ServiceNode> draftNodes) {
         var project = projectService.require(projectId);
         String requested = environment == null || environment.isBlank() ? environments.defaultCode(projectId) : environment;
         String code = environments.require(projectId, requested).getCode();
-        var allNodes = nodes.findByProjectIdOrderByNameAsc(projectId);
-        var outgoing = connections.findByProjectIdAndEnvironment(projectId, code).stream().collect(Collectors.groupingBy(c -> c.getSource().getId()));
+        var allNodes = new ArrayList<>(nodes.findByProjectIdOrderByNameAsc(projectId));
+        allNodes.addAll(draftNodes);
+        var names = allNodes.stream().collect(Collectors.toMap(n -> n.getId(), n -> n.getName()));
+        var view = topologyView(projectId,code,proposals,draftApis,removed);
+        var outgoing = new HashMap<UUID,List<ApiModels.IrConnection>>();
+        for (var edge : view.edges()) {
+            var target = view.target(edge);
+            outgoing.computeIfAbsent(edge.source(), ignored -> new ArrayList<>()).add(connection(
+                names.get(edge.source()), names.get(edge.target()),edge.transportType(),
+                edge.connectionSettings(),edge.mappingRules(),target));
+        }
         var services = allNodes.stream().map(node -> new ApiModels.IrService(node.getName(), node.getServiceType() == ServiceType.EXTERNAL,
-            outgoing.getOrDefault(node.getId(), List.of()).stream().map(this::connection).toList())).toList();
+            List.copyOf(outgoing.getOrDefault(node.getId(), List.of())))).toList();
         var manifest = new ApiModels.IrManifest(project.getName(), code, Instant.now(), services);
         validate(manifest);
         return manifest;
     }
 
-    private ApiModels.IrConnection connection(TopologyConnection c) {
-        if (!TRANSPORTS.contains(c.getTransportType())) throw new IllegalArgumentException("Unsupported transport: " + c.getTransportType());
-        JsonNode settings = c.getConnectionSettings();
+    private TopologyReadView topologyView(UUID projectId, String code, List<ApiModels.Edge> proposals,
+                                          Map<UUID,ServiceApi> draftApis, Set<UUID> removed) {
+        var edges = new LinkedHashMap<UUID,ApiModels.Edge>();
+        var targets = new HashMap<UUID,ServiceApi>(draftApis);
+        for (var connection : connections.findByProjectIdAndEnvironment(projectId,code)) {
+            if (removed.contains(connection.getId())) continue;
+            var target = connection.getTargetApi();
+            UUID targetId = target == null ? null : target.getId();
+            if (target != null) targets.putIfAbsent(targetId,target);
+            edges.put(connection.getId(),new ApiModels.Edge(connection.getId(),connection.getSource().getId(),
+                connection.getTarget().getId(),null,targetId,null,null,connection.getTransportType(),
+                connection.getConnectionSettings(),connection.getMappingRules()));
+        }
+        proposals.forEach(edge -> {
+            edges.remove(edge.id());
+            edges.put(edge.id(),edge);
+        });
+        return new TopologyReadView() {
+            @Override
+            public Collection<ApiModels.Edge> edges() { return edges.values(); }
+
+            @Override
+            public ServiceApi target(ApiModels.Edge edge) {
+                if (edge.targetApiId() != null) {
+                    var target = targets.get(edge.targetApiId());
+                    if (target != null && target.getService().getId().equals(edge.target())) return target;
+                    var persisted = apis.findByIdAndServiceId(edge.targetApiId(),edge.target());
+                    if (persisted.isPresent()) return persisted.get();
+                }
+                throw new IllegalArgumentException("Connection "+edge.id()+" has no target API");
+            }
+        };
+    }
+
+    private ApiModels.IrConnection connection(String source, String target, String transport,
+                                              JsonNode settings, JsonNode mapping, ServiceApi targetApi) {
+        if (!TRANSPORTS.contains(transport)) throw new IllegalArgumentException("Unsupported transport: " + transport);
         require(settings, "host", "port", "target_endpoint");
-        ServiceApi targetApi = c.getTargetApi();
-        if (targetApi == null) throw new IllegalArgumentException("Connection " + c.getId() + " has no target API");
         var method = new ApiModels.IrMethod(targetApi.getName(), targetApi.getPattern().name(),
             targetApi.getRequestSchema(), targetApi.getResponseSchema() == null ? mapper.createObjectNode() : targetApi.getResponseSchema(),
-            "REST".equals(c.getTransportType()) ? targetApi.getHttpOperation() : null,
-            "KAFKA".equals(c.getTransportType()) ? targetApi.getEventOperation() : null,
+            "REST".equals(transport) ? targetApi.getHttpOperation() : null,
+            "KAFKA".equals(transport) ? targetApi.getEventOperation() : null,
             targetApi.getDescription());
-        return new ApiModels.IrConnection(c.getSource().getName(), c.getTarget().getName(), c.getTransportType(), settings, List.of(method), c.getMappingRules());
+        return new ApiModels.IrConnection(source, target, transport, settings, List.of(method), mapping);
     }
 
     private void validate(ApiModels.IrManifest manifest) {

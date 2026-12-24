@@ -12,6 +12,7 @@
   let edges = [];
   let issuesByEdge = new Map();
   let selectedEdgeId = null;
+  let specificationsEnabled = false;
 
   function projectConnectionsUrl() {
     const url = new URL('/project.html', location.origin);
@@ -213,10 +214,60 @@
         <a class="button-link secondary" href="${connectionUrl(edge.id, 'edit')}">${t('common.edit')}</a>
         <a class="button-link danger" href="${connectionUrl(edge.id, 'delete')}">${t('common.delete')}</a>
       </div>`;
+    if (specificationsEnabled) {
+      const link = document.createElement('a');
+      const params = new URLSearchParams({projectId:state.projectId,environment:state.environment,connection:edge.id});
+      link.href = '/specifications.html?'+params;
+      link.textContent = document.documentElement.lang === 'ru' ? 'Описать связь в RFC' : 'Describe connection in RFC';
+      byId('selectedConnection').append(link);
+      api(projectBase()+'/connections/'+edge.id+'/requirements').then(requirements=>{
+        if (!link.isConnected) return;
+        if (!requirements.length) {
+          const diagnostic = document.createElement('p');
+          diagnostic.textContent = document.documentElement.lang === 'ru'
+            ? 'К этой связи пока не привязано ни одного требования RFC.'
+            : 'No RFC requirement is linked to this connection yet.';
+          link.after(diagnostic);
+          return;
+        }
+        const list = document.createElement('ul');
+        for (const requirement of requirements) {
+          const item = document.createElement('li');
+          const reference = document.createElement('a');
+          const target = new URLSearchParams(params);
+          target.set('specification',requirement.spec_id);
+          reference.href = '/specifications.html?'+target;
+          reference.textContent = requirement.requirement_key+' · '+requirement.title;
+          item.append(reference);
+          list.append(item);
+        }
+        link.after(list);
+      }).catch(()=>{});
+      Promise.allSettled([edge.source,edge.target].map(service=>api(projectBase()+'/rfc-reviews/by-service/'+service)))
+        .then(results=>{
+          if (!link.isConnected) return;
+          const reviewed=new Map();
+          for (const result of results) if (result.status==='fulfilled')
+            for (const review of result.value) reviewed.set(review.id,review);
+          if (!reviewed.size) return;
+          const list=document.createElement('ul');
+          for (const review of reviewed.values()) {
+            const item=document.createElement('li');
+            const reference=document.createElement('a');
+            reference.href='/specifications.html?'+new URLSearchParams({projectId:state.projectId,
+              environment:review.environment,specification:review.specification_id,review:review.id});
+            reference.textContent=review.title+' · v'+review.revision+' · '+review.environment;
+            item.append(reference);
+            list.append(item);
+          }
+          link.after(list);
+        });
+    }
   }
 
   function selectEdge(edgeId) {
     selectedEdgeId = edgeId;
+    byId('connectionPicker').value = edgeId ?? '';
     dispatchEdges();
     if (edgeId) renderSelected(); else renderSelectedEmpty();
   }
@@ -351,6 +402,10 @@
       apis = latestApis(allApis);
       edges = topology.edges || [];
       selectedEdgeId = null;
+      const picker = byId('connectionPicker');
+      picker.replaceChildren(new Option(t('graph.selectConnection'), ''), ...edges.map(edge => new Option(
+        `${serviceName(edge.source)} → ${serviceName(edge.target)} · ${edge.targetApi || edge.transportType}`, edge.id)));
+      picker.disabled = !edges.length;
       const current = environment();
       byId('graphEnvironmentNote').textContent = current
         ? t('graph.environmentNote', { code: current.code, protected: current.isProtected ? ` · ${t('common.protected')}` : '' })
@@ -358,6 +413,8 @@
       byId('breadcrumbProject').textContent = project?.name || t('service.breadcrumbProject');
       document.title = `${t('graph.heading')} · ${project?.name || t('service.breadcrumbProject')} · SDDP`;
       dispatchGraph();
+      const requestedConnection=new URLSearchParams(location.search).get('connection');
+      if (edges.some(edge=>edge.id===requestedConnection)) selectEdge(requestedConnection);
       status(t('graph.loaded', { count: edges.length, environment: state.environment }));
     } catch (error) {
       status(error.message, 'error');
@@ -366,6 +423,7 @@
 
   function bindEvents() {
     byId('reloadGraph').addEventListener('click', loadTopology);
+    byId('connectionPicker').addEventListener('change', event => selectEdge(event.target.value || null));
     byId('toConnections').href = projectConnectionsUrl();
     byId('breadcrumbProject').href = projectUrl();
     byId('issueList').addEventListener('click', event => {
@@ -390,12 +448,9 @@
       await Promise.all(updates.map(update => {
         const service = services.find(item => item.id === update.id);
         if (!service) return Promise.resolve();
-        return api(`${projectBase()}/services/${encodeURIComponent(update.id)}`, {
-          method: 'PUT',
+        return api(`${projectBase()}/services/${encodeURIComponent(update.id)}/position`, {
+          method: 'PATCH',
           body: {
-            name: service.name,
-            serviceType: service.serviceType,
-            description: service.description,
             positionX: update.positionX,
             positionY: update.positionY,
           },
@@ -415,6 +470,10 @@
   });
 
   window.SDDP.onReady(() => {
+    api(projectBase()+'/features').then(features=>{
+      specificationsEnabled = Boolean(features.specifications);
+      if (selectedEdgeId) renderSelected();
+    }).catch(()=>{});
     bindEvents();
     renderLegend();
     if (showFlash()) { /* keep flash visible */ }

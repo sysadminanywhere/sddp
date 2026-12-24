@@ -13,15 +13,44 @@ async page => {
   const expect = (condition, message) => {
     if (!condition) throw new Error(message);
   };
+  const projectReady = async () => {
+    await page.waitForFunction(() => typeof window.SDDP?.onReady === 'function');
+    await page.evaluate(() => new Promise(resolve => window.SDDP.onReady(resolve)));
+  };
 
   const projectName = 'browser-project-' + Date.now();
+  await projectReady();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const activeTheme = page.locator('html');
+  await page.getByRole('radio', { name: 'Dark', exact: true }).check();
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.reload();
+  expect(await activeTheme.getAttribute('data-theme') === 'dark', 'Dark theme was not retained after reload');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.getByRole('radio', { name: 'System', exact: true }).check();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  await page.getByRole('radio', { name: 'Light', exact: true }).check();
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  await projectReady();
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
   await page.getByRole('textbox', { name: 'System name' }).fill(projectName);
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/projects' && response.request().method() === 'POST'
   );
   await page.getByRole('button', { name: 'Create project' }).click();
   const project = await receiveJson(await created);
-  await page.getByRole('heading', { name: projectName }).waitFor();
+  await page.getByRole('link', { name: projectName, exact: true }).waitFor();
+  const searchProjects = page.getByRole('searchbox', { name: 'Search projects' });
+  await searchProjects.fill(project.id);
+  expect(await page.locator('#projectList tr').count() === 1, 'Search by project ID did not filter the directory');
+  await page.reload();
+  await projectReady();
+  expect(await searchProjects.inputValue() === project.id, 'Project search was not retained after reload');
+  await searchProjects.fill('');
 
   const base = '/api/v1/projects/' + project.id;
   const source = await post(base + '/services', { name: 'orders', serviceType: 'CORE' });
@@ -66,8 +95,8 @@ async page => {
   await dialog.waitFor({ state: 'hidden' });
 
   const positionSaves = [source, target].map(service => page.waitForResponse(response =>
-    new URL(response.url()).pathname === base + '/services/' + service.id && response.request().method() === 'PUT'
-  ).then(receiveJson));
+    new URL(response.url()).pathname === base + '/services/' + service.id + '/position' && response.request().method() === 'PATCH'
+  ).then(receiveJson).then(position => ({ id: service.id, ...position })));
   await page.getByRole('button', { name: 'Auto-layout' }).click();
   const savedServices = await Promise.all(positionSaves);
   const reloadPosition = page.waitForResponse(response =>
@@ -96,6 +125,7 @@ async page => {
   expect(update.ok(), 'Editing the connection failed: HTTP ' + update.status());
 
   await page.waitForURL(url('/project.html?projectId=' + project.id + '&tab=connections'));
+  await projectReady();
   await page.locator('[data-tab="environments"]').click();
   await page.locator('#copySource').selectOption('DEV');
   await page.locator('#copyTarget').selectOption('PROD');
@@ -119,8 +149,8 @@ async page => {
     'The copy request did not confirm the protected write');
   expect((await receiveJson(promotion)).copied === 1, 'Expected one promoted connection');
 
-  await page.goto(url('/project.html?projectId=' + project.id + '&environment=PROD'));
-  await page.locator('[data-tab="build"]').click();
+  await page.goto(url('/project.html?projectId=' + project.id + '&environment=PROD&tab=build'));
+  await projectReady();
   const generated = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/codegen/generate'
   );
@@ -144,6 +174,22 @@ async page => {
   const download = await artifactDownload;
   expect(download.suggestedFilename() === 'GeneratedClient-2.1.0-rc1.zip' && await download.failure() === null,
     'The versioned Maven ZIP download failed');
+
+  const projectMenu = page.getByRole('navigation', { name: 'Project sections' });
+  await projectMenu.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.locator('.project-topbar #environmentSelect').waitFor();
+  const projectSelector = page.locator('.project-topbar #projectSelect');
+  expect(await projectSelector.inputValue() === project.id, 'Project selector did not preserve the current project');
+  expect(await page.locator('body').evaluate(body => getComputedStyle(body).colorScheme) === 'light',
+    'Project workspace did not load its light theme');
+  await page.locator('#recentBuilds').getByText('Maven ZIP · v2.1.0-rc1', { exact: true }).waitFor();
+  const selectedEnvironment = page.locator('#environmentSelect');
+  await selectedEnvironment.selectOption('DEV');
+  await page.locator('#recentBuilds').getByText('No Maven ZIP builds in this environment yet.').waitFor();
+  await page.reload();
+  await projectReady();
+  await selectedEnvironment.selectOption('PROD');
+  await page.locator('#recentBuilds').getByText('Maven ZIP · v2.1.0-rc1', { exact: true }).waitFor();
 
   const bulk = await post(base + '/services', { name: 'bulk', serviceType: 'EXTERNAL' });
   await page.goto(url('/service.html?projectId=' + project.id + '&serviceId=' + bulk.id));

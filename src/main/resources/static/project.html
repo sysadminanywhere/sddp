@@ -5,65 +5,59 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="project.title">Project · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/project.css">
 </head>
 <body data-page="project">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
-      <a href="/index.html" data-i18n="nav.projects">Projects</a>
-      <span class="breadcrumb-sep">/</span>
-      <span id="breadcrumbProject" data-i18n="project.breadcrumb">Project</span>
+    <div class="project-workspace">
+    <nav class="project-menu" data-i18n-aria-label="project.menu">
+      <button type="button" class="tab" data-tab="overview" aria-current="page"><span class="project-menu-icon" aria-hidden="true">⌂</span><span data-i18n="project.tab.overview">Overview</span></button>
+      <button type="button" class="tab" data-tab="connections"><span class="project-menu-icon" aria-hidden="true">◇</span><span data-i18n="project.tab.connections">Connections</span></button>
+      <button type="button" class="tab" data-tab="services"><span class="project-menu-icon" aria-hidden="true">‹›</span><span data-i18n="project.overview.catalog">Services and APIs</span></button>
+      <a id="specifications" class="tab" hidden><span class="project-menu-icon" aria-hidden="true">▤</span><span data-i18n="project.overview.rfcMenu">RFC and specifications</span></a>
+      <button type="button" class="tab" data-tab="build"><span class="project-menu-icon" aria-hidden="true">⬡</span><span data-i18n="project.tab.build">Build</span></button>
+      <button type="button" class="tab" data-tab="deliveries" hidden><span class="project-menu-icon" aria-hidden="true">⇥</span><span data-i18n="project.overview.deliveries">Deliveries</span></button>
+      <button type="button" class="tab" data-tab="environments"><span class="project-menu-icon" aria-hidden="true">⚙</span><span data-i18n="project.tab.environments">Environments</span></button>
+      <a id="help-link" class="tab project-menu-help" href="/help.html#catalog" data-i18n="help.title">Help</a>
+      <button id="reloadProject" class="tab" type="button" data-i18n="project.refresh">Refresh</button>
     </nav>
 
-    <div class="page-head">
-      <div>
-        <h1 id="projectTitle" data-i18n="project.heading">Project</h1>
-        <p id="projectSubtitle" data-i18n="project.loading">Loading…</p>
-      </div>
+    <div class="project-content">
+    <div class="page-head project-heading">
+      <h1 id="projectTitle" data-i18n="project.heading">Project</h1>
       <div class="page-actions">
-        <button id="reloadProject" class="secondary" type="button" data-i18n="project.refresh">Refresh</button>
+        <a id="overviewGraph" class="button-link secondary" data-i18n="project.overview.openGraph" hidden>Open graph</a>
       </div>
     </div>
-
-    <nav class="tabs" aria-label="Project sections">
-      <button type="button" class="tab" data-tab="overview" aria-current="page" data-i18n="project.tab.overview">Overview</button>
-      <button type="button" class="tab" data-tab="services" data-i18n="project.tab.services">Services</button>
-      <button type="button" class="tab" data-tab="connections" data-i18n="project.tab.connections">Connections</button>
-      <button type="button" class="tab" data-tab="environments" data-i18n="project.tab.environments">Environments</button>
-      <button type="button" class="tab" data-tab="build" data-i18n="project.tab.build">Build</button>
-    </nav>
-
     <section class="tab-panel" data-panel="overview">
-      <div class="stat-grid">
+      <section id="overviewRfc" class="card section-gap">
+        <div class="card-head"><h2 data-i18n="project.overview.activeRfc">Active RFC</h2></div>
+        <div id="activeRfc" aria-live="polite"></div>
+      </section>
+      <div class="project-activity section-gap">
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="project.overview.recentBuilds">Recent builds</h2>
+            <button type="button" class="secondary" data-goto="build" data-i18n="project.tab.build">Build</button>
+          </div>
+          <div id="recentBuilds" aria-live="polite"></div>
+        </section>
+        <section id="overviewDeliveries" class="card">
+          <div class="card-head"><h2 data-i18n="project.overview.recentDeliveries">Recent deliveries</h2></div>
+          <div id="recentDeliveries" aria-live="polite"></div>
+        </section>
+      </div>
+      <details class="project-composition">
+      <summary data-i18n="project.composition">Project composition</summary>
+      <div class="stat-grid section-gap">
         <article class="stat-card"><span data-i18n="project.stat.services">Services</span><strong id="statServices">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.connections">Connections in environment</span><strong id="statConnections">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.apis">API operations</span><strong id="statApis">0</strong></article>
         <article class="stat-card"><span data-i18n="project.stat.environments">Environments</span><strong id="statEnvironments">0</strong></article>
       </div>
-
-      <section class="card section-gap">
-        <div class="card-head"><h2 data-i18n="project.composition">Project composition</h2></div>
-        <p class="hint" data-i18n="project.compositionHint">Services describe integration participants, connections link their API operations, and the build turns the project into IR and code.</p>
-        <div class="quick-grid section-gap">
-          <button type="button" class="quick-card" data-goto="services">
-            <strong data-i18n="project.quick.services">Services</strong>
-            <span data-i18n="project.quick.servicesHint">Project participants and their API descriptions</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="connections">
-            <strong data-i18n="project.quick.connections">Connections</strong>
-            <span data-i18n="project.quick.connectionsHint">Directions, transports, and field mapping</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="environments">
-            <strong data-i18n="project.quick.environments">Environments</strong>
-            <span data-i18n="project.quick.environmentsHint">Independent connection sets, comparison, and copying</span>
-          </button>
-          <button type="button" class="quick-card" data-goto="build">
-            <strong data-i18n="project.quick.build">Build</strong>
-            <span data-i18n="project.quick.buildHint">IR manifest, code generation, and snapshot</span>
-          </button>
-        </div>
-      </section>
 
       <section class="card section-gap">
         <div class="card-head">
@@ -76,6 +70,12 @@
         <p class="hint" data-i18n="project.overview.environmentsHint">An environment stores its own set of connections and connection settings. Switching the environment changes the Connections and Build sections.</p>
         <div id="overviewEnvironments" class="environment-grid section-gap"></div>
       </section>
+      </details>
+    </section>
+
+    <section class="tab-panel card" data-panel="deliveries" hidden>
+      <div class="card-head"><h2 data-i18n="project.overview.recentDeliveries">Recent deliveries</h2></div>
+      <div id="deliveryList" aria-live="polite"></div>
     </section>
 
     <section class="tab-panel" data-panel="services" hidden>
@@ -167,7 +167,7 @@
         <section class="card">
           <div class="card-head">
             <h2 data-i18n="project.codegenHeading">Code generation</h2>
-            <button id="reloadPlugins" class="secondary" type="button" data-i18n="project.reloadPlugins">Reload plugins</button>
+            <button id="reloadPlugins" class="secondary" type="button" data-i18n="project.reloadPlugins" disabled>Reload plugins</button>
           </div>
           <form id="codegenForm" class="form">
             <div class="form-row">
@@ -182,10 +182,10 @@
             </div>
             <label>
               <span data-i18n="project.executor">Executor</span>
-              <select id="pluginSelect"><option value="" data-i18n="project.builtinGenerator">Built-in REST generator (FreeMarker)</option></select>
+              <select id="pluginSelect" disabled><option value="" data-i18n="project.builtinGenerator">Built-in REST generator (FreeMarker)</option></select>
             </label>
             <p id="pluginHint" class="hint" data-i18n="project.pluginHint">Built-in generator supports only REST, REQUEST_RESPONSE, and security_type=NONE.</p>
-            <div class="button-row"><button type="submit" data-i18n="project.generate">Generate</button></div>
+            <div class="button-row"><button id="generateCode" type="submit" data-i18n="project.generate" disabled>Generate</button></div>
           </form>
           <form id="artifactForm" class="form section-gap" method="post" action="/api/v1/codegen/artifact"
                 aria-labelledby="downloadArtifact" aria-describedby="artifactHint">
@@ -196,7 +196,7 @@
                      pattern="[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}" autocomplete="off" spellcheck="false">
             </label>
             <div class="button-row">
-              <button id="downloadArtifact" type="submit" class="secondary" data-i18n="project.downloadArtifact">Download Maven ZIP</button>
+              <button id="downloadArtifact" type="submit" class="secondary" data-i18n="project.downloadArtifact" disabled>Download Maven ZIP</button>
             </div>
           </form>
         </section>
@@ -222,6 +222,9 @@
         <div class="button-row section-gap"><button id="exportSnapshot" class="secondary" type="button" data-i18n="project.exportSnapshot">Export snapshot</button></div>
       </section>
     </section>
+    </div>
+    </div>
+    <output id="status" class="status project-status" role="status" aria-live="polite"></output>
   </main>
 
   <script src="/i18n.js"></script>

@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="environment.title">Environment · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-page="environment">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
       <a href="/index.html" data-i18n="nav.projects">Projects</a>
       <span class="breadcrumb-sep">/</span>
       <a id="breadcrumbProject" href="/project.html" data-i18n="service.breadcrumbProject">Project</a>
@@ -56,7 +57,7 @@
           <input id="confirmProtectedEdit" type="checkbox">
           <span id="confirmProtectedEditText"></span>
         </label>
-        <div class="button-row">
+        <div class="button-row form-actions">
           <button id="saveEnvironment" type="submit" data-i18n="project.createEnvironment">Create environment</button>
           <a id="cancelEnvironment" class="button-link secondary" href="#" data-i18n="common.cancel">Cancel</a>
         </div>
@@ -81,7 +82,7 @@
             <span id="confirmProtectedDeleteText"></span>
           </label>
         </div>
-        <div class="button-row">
+        <div class="button-row form-actions">
           <button class="danger" type="submit" data-i18n="environment.deleteAction">Delete environment</button>
           <a id="cancelDelete" class="button-link secondary" href="#" data-i18n="common.cancel">Cancel</a>
         </div>

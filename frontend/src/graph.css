@@ -1,25 +1,27 @@
-.react-flow { background: #0b1220; border-radius: 10px; }
+.react-flow { background: var(--sidebar); border-radius: 10px; }
 .react-flow__node.core-node, .react-flow__node.external-node {
-  color: #eef2ff; border-radius: 9px; padding: 12px 14px; min-width: 200px;
-  border: 1px solid #60a5fa; background: #1e3a5f; font-size: 13px; text-align: center;
+  color: var(--text); border-radius: 9px; padding: 12px 14px; min-width: 200px;
+  border: 1px solid var(--accent); background: var(--accent-soft); font-size: 13px; text-align: center;
   box-sizing: border-box; display: flex; align-items: center; justify-content: center;
 }
-.react-flow__node.external-node { background: #4a2c45; border-color: #f472b6; }
+.react-flow__node.external-node { background: var(--secondary-accent-soft); border-color: var(--secondary-accent); }
 .react-flow__node.dragging { cursor: grab; }
-.react-flow__edge-text { fill: #111827; font-size: 11px; }
-.react-flow__edge-textbg { fill: #f8fafc; }
-.react-flow__controls button { background: #fff; color: #111827; }
-.react-flow__handle { width: 10px; height: 10px; background: #93c5fd; border-color: #1e3a5f; }
-.external-node .react-flow__handle { background: #f9a8d4; border-color: #4a2c45; }
+.react-flow__edge-text { fill: var(--text); font-size: 11px; }
+.react-flow__edge-textbg { fill: var(--surface); }
+.react-flow .react-flow__controls button { background: var(--surface); color: var(--text); border-color: var(--border); }
+.react-flow__handle { width: 10px; height: 10px; background: var(--accent); border-color: var(--surface); }
+.external-node .react-flow__handle { background: var(--secondary-accent); border-color: var(--surface); }
 
-.react-flow__edge.sddp-ok .react-flow__edge-path { stroke: #34d399; }
-.react-flow__edge.sddp-warn .react-flow__edge-path { stroke: #f59e0b; }
-.react-flow__edge.sddp-error .react-flow__edge-path { stroke: #ef4444; stroke-dasharray: 6 3; }
-.react-flow__edge.sddp-warn .react-flow__edge-textbg { fill: #433008; }
-.react-flow__edge.sddp-warn .react-flow__edge-text { fill: #fcd34d; }
-.react-flow__edge.sddp-error .react-flow__edge-textbg { fill: #4a1216; }
-.react-flow__edge.sddp-error .react-flow__edge-text { fill: #fca5a5; }
+.react-flow__edge.sddp-ok .react-flow__edge-path { stroke: var(--success); }
+.react-flow__edge.sddp-warn .react-flow__edge-path { stroke: var(--warning); }
+.react-flow__edge.sddp-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 6 3; }
+.react-flow__edge.sddp-warn .react-flow__edge-textbg { fill: var(--warning-soft); }
+.react-flow__edge.sddp-warn .react-flow__edge-text { fill: var(--warning); }
+.react-flow__edge.sddp-error .react-flow__edge-textbg { fill: var(--danger-soft); }
+.react-flow__edge.sddp-error .react-flow__edge-text { fill: var(--danger); }
 .react-flow__edge.selected .react-flow__edge-path,
-.react-flow__edge:focus .react-flow__edge-path { stroke: #7dd3fc; }
+.react-flow__edge:focus .react-flow__edge-path { stroke: var(--accent); }
 
-.react-flow__minimap { background: rgba(11, 18, 32, 0.9); border: 1px solid #1e3a5f; border-radius: 8px; }
+.react-flow .react-flow__background-pattern { fill: var(--graph-dots); stroke: var(--graph-dots); }
+.react-flow__minimap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.react-flow .react-flow__minimap-mask { fill: var(--bg); fill-opacity: .65; }

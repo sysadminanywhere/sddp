@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 
 const origin = process.env.SDDP_TEST_ORIGIN;
+const issuer = process.env.SDDP_TEST_IDP_ISSUER;
+const authorization = issuer
+  ? {Authorization:'Bearer '+(await (await fetch(issuer+'/fixture-token?subject=airgap-catalog')).json()).token}
+  : {};
 
 async function post(path, body) {
   const response = await fetch(origin + '/api/v1' + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authorization },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });

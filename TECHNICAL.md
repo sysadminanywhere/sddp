@@ -2,6 +2,18 @@
 
 > Complete technical documentation for operators and integrators.
 
+### RFC archive transfer
+
+`GET /api/v1/projects/{projectId}/specifications/{id}/archive` exports RFC revisions, SHA-256 checksums and review provenance. For `POST /api/v1/projects/{destinationId}/specifications/archive`, pass that archive and optionally add `architectureIds` at the top level, with each source object UUID as a key and the existing destination object UUID as its value.
+
+The importer resolves services, API versions, connections and mapping rules against the destination topology. It captures a local baseline for each revision with mapped references and returns its change-set UUID in `architectureBaselines`. A target from another project, a target of the wrong kind or an unused source UUID aborts the transaction. Unmapped references become Markdown source notes. Original approval history is retained as provenance. Destination review and publication follow the local approval workflow. Topology Snapshot v1 continues to use its existing API and format.
+
+### Delivery operations
+
+The database flag `projects.require_rfc` enables mandatory RFC for an existing project. Enable it after preparing the project's topology and configuring personal OIDC reviews. Catalog, environment and connection changes require the approved RFC application transaction. Graph positions can still be saved. Deleting the project requires disabling the flag first. The default is off.
+
+`GET /api/v1/projects/{projectId}/rfc-reviews/delivery-health` returns the project queue's pending, running, failed and reconciliation counts. It also reports expired claims, unresolved retries, oldest pending age, and the time and age of the last successful publication or reconciliation. Poll this endpoint with project read access. Successful actions recorded before V28 have no completion timestamp. Timing fields without recorded evidence are null.
+
 ---
 
 ## Table of Contents
@@ -369,7 +381,8 @@ Resolves active executor via `ObjectProvider<PluginExecutor>` — exactly one mu
 
 ## Security Model
 
-- **OIDC/JWT resource-server protection** requires `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI`. The browser UI has no OIDC sign-in flow. Use an authenticated HTTPS gateway for remote browser access.
+- **OIDC/JWT resource-server protection** uses `SDDP_OIDC_ENABLED=true` and `SDDP_OIDC_ISSUER_URI`. Browser login also requires `SDDP_OIDC_BROWSER_ENABLED=true`, `SDDP_OIDC_CLIENT_ID` and `SDDP_OIDC_CLIENT_SECRET`. Register the public HTTPS callback `/login/oauth2/code/sddp` with the IdP. If the gateway terminates TLS, set `SERVER_FORWARD_HEADERS_STRATEGY=framework` on a dedicated backend listener and configure the trusted gateway to overwrite forwarded headers.
+- For local DEV login and revocation tests, run `docker compose -f docker-compose.dev.yml -f docker-compose.dev-oidc.yml up -d app dev-idp` and open `http://127.0.0.1:8080/`. The override publishes the app and the fixture IdP on loopback. The fixture issues administrator identities for local tests.
 - **Stored data** includes topology metadata and the actor identifier in audit events. Keep secrets and personal data out of user-entered topology fields.
 - **Protected environment writes** require the confirmation header for connection changes, promotion into the environment, code changes, and deletion
 - **Delete guards** prevent orphaned references (HTTP 409)
@@ -385,7 +398,11 @@ Audit events are retained for 90 days by default and expired rows are removed da
 
 The optional Caddy gateway below applies HTTP Basic authentication to every route and rejects state-changing requests unless `Origin` exactly matches the configured HTTPS origin. API clients must supply that header for POST, PUT, PATCH and DELETE. It uses one shared account, not per-user roles, MFA, or audit identity. Allow port 8080 only on the host's loopback interface and never expose the application directly; anyone with local host access can bypass the gateway.
 
-In OIDC mode, JWTs carrying `SDDP_ADMIN` in the `roles` claim can list, create, and import projects, generate code, and read metrics. For other tokens, SDDP checks the `projects` claim on routes under `/api/v1/projects/{projectId}` and on the legacy global topology write route. This grant covers both read and write operations. Bearer-token mode is stateless and should be served over TLS.
+In OIDC mode, JWTs carrying `SDDP_ADMIN` in the `roles` claim can list, create, and import projects, generate code, execute registered plugins, and read metrics. For other tokens, SDDP checks `project_permissions` when present and falls back to the legacy `projects` claim for project read, edit and design access. The explicit `build` permission grants built-in Java generation and Maven ZIP downloads for the request's `projectId`, plus pinned RFC builds in that project. Bearer-token mode is stateless and should be served over TLS.
+
+Bearer requests use local JWT validation. Project grant changes take effect when the client obtains a token with updated claims. In a separate Keycloak 26.4.7 test, a new token received HTTP 403 after removing the project grant. Keycloak introspection reported the revoked original token as inactive, while SDDP still accepted that unexpired JWT. Browser sessions can be revoked separately from SDDP.
+
+To reproduce, use a disposable loopback Keycloak with a bootstrap service account named `sddp-bootstrap` and a disposable SDDP database. Set `SDDP_TEST_KEYCLOAK_ORIGIN`, `SDDP_TEST_KEYCLOAK_ADMIN_SECRET`, `SDDP_TEST_KEYCLOAK_CLIENT_SECRET`, and `SDDP_TEST_OIDC_PROJECT` to an existing test project UUID. Run `node scripts/test-keycloak-oidc.mjs prepare` to create the `sddp-acceptance` realm. Start SDDP with OIDC enabled and that realm as its issuer. Set the loopback `SDDP_TEST_ORIGIN` for SDDP and run the script again without `prepare`. The script changes the test client's grant and revokes its original token.
 
 For a team, prefer an identity-aware gateway backed by an organization's OIDC provider with MFA. The gateway must authenticate every route, remove user-supplied identity headers, authorize requests based on trusted identity and groups, protect state-changing requests against CSRF, and record actor, request, outcome and timestamp without logging credentials or payloads. Use project-aware authorization for project isolation. The included Basic Auth gateway uses one shared account.
 

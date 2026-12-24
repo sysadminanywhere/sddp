@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="graph.title">Graph editor · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/flow/graph.css">
 </head>
 <body data-page="graph">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
       <a href="/index.html" data-i18n="nav.projects">Projects</a>
       <span class="breadcrumb-sep">/</span>
       <a id="breadcrumbProject" href="/project.html" data-i18n="service.breadcrumbProject">Project</a>
@@ -59,7 +60,11 @@
             <h2 data-i18n="graph.selectedHeading">Selected connection</h2>
             <span id="selectedBadge" class="badge">—</span>
           </div>
-          <div id="selectedConnection"><div class="empty-state" data-i18n="graph.selectedHint">Click an edge on the graph.</div></div>
+          <label class="graph-toolbar-field">
+            <span data-i18n="graph.selectConnection">Select connection</span>
+            <select id="connectionPicker" disabled></select>
+          </label>
+          <div id="selectedConnection"><div class="empty-state" data-i18n="graph.selectedHint">Select a connection or click an edge on the graph.</div></div>
         </section>
 
         <section class="card">

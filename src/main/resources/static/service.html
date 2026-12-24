@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="service.title">Service · SDDP</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-page="service">
   <div id="app-shell"></div>
   <main class="page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <nav class="breadcrumbs" data-i18n-aria-label="help.breadcrumb">
       <a href="/index.html" data-i18n="nav.projects">Projects</a>
       <span class="breadcrumb-sep">/</span>
       <a id="breadcrumbProject" href="/project.html" data-i18n="service.breadcrumbProject">Project</a>
@@ -49,7 +50,7 @@
               <span data-i18n="service.description">Description</span>
               <textarea id="serviceDescription" data-i18n-placeholder="service.descriptionPlaceholder"></textarea>
             </label>
-            <div class="button-row"><button type="submit" data-i18n="service.save">Save service</button></div>
+            <div class="button-row form-actions"><button type="submit" data-i18n="service.save">Save service</button></div>
           </form>
         </section>
 
@@ -78,7 +79,7 @@
               <label for="openApiFile" data-i18n="openapi.file">OpenAPI file (JSON or YAML)</label>
               <input id="openApiFile" name="document" type="file" accept=".json,.yaml,.yml,application/json,application/yaml" required>
             </div>
-            <div class="button-row">
+            <div class="button-row form-actions">
               <button id="openApiPreview" type="submit" data-i18n="openapi.preview">Preview operations</button>
             </div>
           </form>
@@ -100,7 +101,7 @@
                      autocapitalize="none" spellcheck="false" aria-describedby="openApiVersionHint">
               <p id="openApiVersionHint" class="hint" data-i18n="openapi.versionHint">A new version preserves the stored operation and its connections.</p>
             </div>
-            <div class="button-row">
+            <div class="button-row form-actions">
               <button id="openApiCheck" type="submit" data-i18n="openapi.check" hidden>Validate selected operations</button>
               <button id="openApiImport" type="submit" data-i18n="openapi.import">Import selected operations</button>
             </div>
@@ -113,7 +114,7 @@
               <label for="asyncApiFile" data-i18n="asyncapi.file">AsyncAPI 3.0.0 file (JSON)</label>
               <input id="asyncApiFile" name="document" type="file" accept=".json,application/json" required>
             </div>
-            <div class="button-row">
+            <div class="button-row form-actions">
               <button id="asyncApiPreview" type="submit" data-i18n="openapi.preview">Preview operations</button>
             </div>
           </form>
@@ -123,7 +124,7 @@
               <legend id="asyncApiOperationsLabel" data-i18n="openapi.operations" tabindex="-1">Operations to import</legend>
               <div id="asyncApiOperations" class="list"></div>
             </fieldset>
-            <div class="button-row">
+            <div class="button-row form-actions">
               <button id="asyncApiImport" type="submit" data-i18n="openapi.import">Import selected operations</button>
             </div>
           </form>

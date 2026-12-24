@@ -35,7 +35,7 @@ class KafkaGeneratedClientIntegrationTest {
     @Test
     @EnabledIfEnvironmentVariable(named = "SDDP_KAFKA_NODE_IT", matches = "true")
     void exchangesARealEventUsingPluginSources(@TempDir Path directory) throws Exception {
-        checkRoundTrip(directory, manifest -> {
+        checkRoundTrip(directory,"payment.completed","PaymentCompleted","paymentId","currency","payment-42","EUR",manifest -> {
             Path input = directory.resolve("ir.json");
             Path output = Files.createDirectory(directory.resolve("plugin-output"));
             Files.write(input, mapper.writeValueAsBytes(manifest));
@@ -55,22 +55,29 @@ class KafkaGeneratedClientIntegrationTest {
     @EnabledIfEnvironmentVariable(named = "SDDP_KAFKA_DOCKER_IT", matches = "true")
     void exchangesARealEventUsingTheDockerPlugin(@TempDir Path directory) throws Exception {
         var executor = new DockerPluginExecutor(mapper);
-        checkRoundTrip(directory, manifest -> executor.execute(manifest, PLUGIN).files());
+        checkOrdersRoundTrip(directory, manifest -> executor.execute(manifest, PLUGIN).files());
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "SDDP_KAFKA_K8S_IT", matches = "true")
     void exchangesARealEventUsingTheKubernetesPlugin(@TempDir Path directory) throws Exception {
         var executor = new KubernetesJobPluginExecutor(mapper);
-        checkRoundTrip(directory, manifest -> executor.execute(manifest, PLUGIN).files());
+        checkOrdersRoundTrip(directory, manifest -> executor.execute(manifest, PLUGIN).files());
     }
 
-    private void checkRoundTrip(Path directory, GenerateFiles generator) throws Exception {
+    private void checkOrdersRoundTrip(Path directory, GenerateFiles generator) throws Exception {
+        checkRoundTrip(directory,"orders.created","OrderCreated","orderId","productCode","order-42","SKU-1",generator);
+    }
+
+    private void checkRoundTrip(Path directory,String topicName,String operation,String firstField,String secondField,
+                                String firstValue,String secondValue,GenerateFiles generator) throws Exception {
         String unique = UUID.randomUUID().toString();
-        String topic = "orders.created-" + unique;
+        String topic = topicName + "-" + unique;
+        String publisher = "publish"+operation;
+        String subscriber = "receive"+operation;
         createTopic(topic);
-        var files = generator.generate(manifest(topic));
-        assertEquals(Set.of("Kafka_publishOrderCreated.java", "Kafka_receiveOrderCreated.java"), files.keySet());
+        var files = generator.generate(manifest(topic,publisher,subscriber,firstField,secondField));
+        assertEquals(Set.of("Kafka_"+publisher+".java", "Kafka_"+subscriber+".java"), files.keySet());
         var compilerArgs = new ArrayList<>(List.of("-classpath", System.getProperty("java.class.path"), "-d", directory.toString()));
         for (var file : files.entrySet()) {
             Path path = directory.resolve(file.getKey());
@@ -80,27 +87,33 @@ class KafkaGeneratedClientIntegrationTest {
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, compilerArgs.toArray(String[]::new)));
 
         try (var loader = new URLClassLoader(new URL[]{directory.toUri().toURL()}, getClass().getClassLoader())) {
-            var sender = loader.loadClass("sddp.kafka.Kafka_publishOrderCreated");
+            var sender = loader.loadClass("sddp.kafka.Kafka_"+publisher);
             var payload = loader.loadClass(sender.getName() + "$Payload");
-            var receiver = loader.loadClass("sddp.kafka.Kafka_receiveOrderCreated");
-            var event = payload.getConstructor(String.class, String.class).newInstance("order-42", "SKU-1");
-            assertNotNull(sender.getMethod("publishOrderCreated", payload).invoke(sender.getConstructor().newInstance(), event));
-            var result = (Optional<?>) receiver.getMethod("receiveOrderCreated", String.class, Duration.class)
+            var receiver = loader.loadClass("sddp.kafka.Kafka_"+subscriber);
+            var values=Map.of(firstField,firstValue,secondField,secondValue);
+            var components=payload.getRecordComponents();
+            var event = payload.getConstructor(String.class, String.class)
+                .newInstance(values.get(components[0].getName()),values.get(components[1].getName()));
+            var delivery = (org.apache.kafka.clients.producer.RecordMetadata) sender.getMethod(publisher,payload)
+                .invoke(sender.getConstructor().newInstance(),event);
+            assertEquals(topic,delivery.topic());
+            var result = (Optional<?>) receiver.getMethod(subscriber, String.class, Duration.class)
                 .invoke(receiver.getConstructor().newInstance(), "sddp-pilot-" + unique, Duration.ofSeconds(25));
             var received = result.orElseThrow();
-            assertEquals("order-42", received.getClass().getMethod("orderId").invoke(received));
-            assertEquals("SKU-1", received.getClass().getMethod("productCode").invoke(received));
+            assertEquals(firstValue, received.getClass().getMethod(firstField).invoke(received));
+            assertEquals(secondValue, received.getClass().getMethod(secondField).invoke(received));
         }
     }
 
-    private ApiModels.IrManifest manifest(String topic) {
-        var schema = mapper.readTree("""
-            {"type":"object","properties":{"orderId":{"type":"string"},"productCode":{"type":"string"}}}
-            """);
+    private ApiModels.IrManifest manifest(String topic,String publisher,String subscriber,String firstField,String secondField) {
+        var schema=mapper.createObjectNode().put("type","object");
+        var properties=schema.putObject("properties");
+        properties.putObject(firstField).put("type","string");
+        properties.putObject(secondField).put("type","string");
         var settings = mapper.createObjectNode().put("host", "127.0.0.1").put("port", port).put("target_endpoint", topic);
-        var publish = new ApiModels.IrMethod("publishOrderCreated", "PUB_SUB", schema, mapper.createObjectNode(),
+        var publish = new ApiModels.IrMethod(publisher, "PUB_SUB", schema, mapper.createObjectNode(),
             null, new EventOperation(EventOperation.Direction.SEND, topic));
-        var receive = new ApiModels.IrMethod("receiveOrderCreated", "PUB_SUB", schema, mapper.createObjectNode(),
+        var receive = new ApiModels.IrMethod(subscriber, "PUB_SUB", schema, mapper.createObjectNode(),
             null, new EventOperation(EventOperation.Direction.RECEIVE, topic));
         return new ApiModels.IrManifest("kafka-pilot", "DEV", Instant.now(), List.of(new ApiModels.IrService("orders", false,
             List.of(new ApiModels.IrConnection("orders", "broker", "KAFKA", settings, List.of(publish, receive), null)))));

@@ -139,7 +139,10 @@ function Graph() {
       onEdgeClick={onEdgeClick}
       onPaneClick={onPaneClick}
       onInit={instance => { flow.current = instance; }}
-      aria-label="Topology editor"
+      nodesDraggable={document.getElementById('graph').dataset.readonly !== 'true'}
+      nodesConnectable={document.getElementById('graph').dataset.readonly !== 'true'}
+      deleteKeyCode={document.getElementById('graph').dataset.readonly === 'true' ? null : ['Backspace','Delete']}
+      aria-label={document.getElementById('graph').getAttribute('aria-label') || 'Topology editor'}
     >
       <Background />
       <Controls />

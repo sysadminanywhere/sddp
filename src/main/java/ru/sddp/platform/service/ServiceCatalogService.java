@@ -68,6 +68,13 @@ public class ServiceCatalogService {
         return serviceResponse(service);
     }
 
+    @Transactional
+    public void updatePosition(UUID projectId,UUID serviceId,TopologyRequests.UpdatePositionRequest request) {
+        var service=services.lockByIdAndProjectId(serviceId,projectId)
+            .orElseThrow(()->new ResourceNotFoundException("Service not found: "+serviceId));
+        service.setPosition(request.positionX(),request.positionY());
+    }
+
     @Transactional(readOnly = true)
     public List<ApiModels.ServiceApiResponse> listApis(UUID projectId, UUID serviceId) {
         requireService(projectId, serviceId);
@@ -144,6 +151,12 @@ public class ServiceCatalogService {
     @Transactional
     public ApiModels.ServiceApiResponse createApiVersion(UUID projectId, UUID serviceId, UUID apiId,
                                                          TopologyRequests.CreateApiVersionRequest request) {
+        return apiResponse(apis.save(planVersion(projectId, serviceId, apiId, request)));
+    }
+
+    @Transactional(readOnly = true)
+    public ServiceApi planVersion(UUID projectId, UUID serviceId, UUID apiId,
+                                  TopologyRequests.CreateApiVersionRequest request) {
         ServiceNode service = requireService(projectId, serviceId);
         ServiceApi current = apis.findByIdAndServiceId(apiId, serviceId)
             .orElseThrow(() -> new ResourceNotFoundException("API not found: " + apiId));
@@ -153,14 +166,13 @@ public class ServiceCatalogService {
         validateSchemas(request.requestSchema(), request.responseSchema());
         compatibility.assertCompatible(current.getResponseSchema(), normalizeSchema(request.responseSchema()),
             current.getRequestSchema(), request.requestSchema());
-        if (apis.existsByServiceIdAndNameAndVersion(serviceId, current.getName(), request.version())) {
+        if (apis.existsByServiceIdAndNameAndVersion(serviceId, current.getName(), request.version().trim())) {
             throw new IllegalArgumentException("API version already exists: " + current.getName() + " " + request.version());
         }
-        ServiceApi next = apis.save(new ServiceApi(service, current.getName(), request.version().trim(),
+        return new ServiceApi(service, current.getName(), request.version().trim(),
             normalizeDescription(request.description() == null ? current.getDescription() : request.description()),
             request.pattern(), request.requestSchema(), normalizeSchema(request.responseSchema()), current.getHttpOperation(),
-            current.getEventOperation()));
-        return apiResponse(next);
+            current.getEventOperation());
     }
 
     @Transactional(readOnly = true)

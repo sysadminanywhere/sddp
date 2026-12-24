@@ -3,9 +3,10 @@
 
   const { t } = window.I18N;
 
-  const NAV = [
-    { page: 'projects', href: '/index.html', label: 'nav.projects' },
-  ];
+  const helpTopics = {
+    projects: 'projects', project: 'catalog', service: 'catalog', 'service-form': 'catalog', api: 'catalog',
+    connection: 'graph', graph: 'graph', environment: 'graph', specifications: 'rfc',
+  };
 
   const params = new URLSearchParams(location.search);
   const state = {
@@ -73,14 +74,50 @@
     }
   }
 
+  async function errorMessage(response) {
+    const message = problemMessage(await response.text());
+    const hint = {401: 'help.signIn', 403: 'help.access', 409: 'help.conflict', 412: 'help.conflict'}[response.status];
+    return hint ? message + ' ' + t(hint) : message;
+  }
+
+  let browserSession;
+  async function sessionFetch(path, options = {}) {
+    const url = new URL(path,location.href);
+    if (browserSession && url.origin === location.origin && !/^(GET|HEAD|OPTIONS)$/i.test(options.method || 'GET')) {
+      const headers = new Headers(options.headers);
+      headers.set(browserSession.header,browserSession.csrf);
+      options = {...options,headers};
+    }
+    return fetch(path,options);
+  }
+
+  async function loadBrowserSession() {
+    const response = await fetch('/session',{headers:{Accept:'application/json'},redirect:'manual'});
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return;
+    browserSession = await response.json();
+    const header = document.querySelector('#app-shell .topbar');
+    if (!header) return;
+    const ru = document.documentElement.lang === 'ru';
+    const control = document.createElement(browserSession.subject ? 'button' : 'a');
+    control.textContent = browserSession.subject ? (ru ? 'Выйти' : 'Sign out') : (ru ? 'Войти' : 'Sign in');
+    if (browserSession.subject) {
+      control.onclick = async () => {
+        const result = await sessionFetch('/logout',{method:'POST',redirect:'manual'});
+        if (result.ok || result.type==='opaqueredirect') location.assign('/');
+        else status(ru ? 'Не удалось завершить сеанс' : 'Could not end session','error');
+      };
+    } else control.href = '/oauth2/authorization/sddp';
+    header.append(control);
+  }
+
   async function request(path, { method = 'GET', body, headers = {} } = {}) {
     const init = { method, headers: { ...headers } };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    const response = await fetch(path, init);
-    if (!response.ok) throw new Error(problemMessage(await response.text()));
+    const response = await sessionFetch(path, init);
+    if (!response.ok) throw new Error(await errorMessage(response));
     return response;
   }
 
@@ -255,32 +292,28 @@
     const shell = document.getElementById('app-shell');
     if (!shell) return;
     const page = document.body.dataset.page;
+    const projectContext = !['projects', 'help', 'settings'].includes(page);
     shell.innerHTML = `
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark">SD</span>
-          <div><strong>SDDP</strong><small>${t('shell.subtitle')}</small></div>
-        </div>
+      <header class="topbar${page === 'project' ? ' project-topbar' : ''}">
+        <a class="workspace-brand" href="/index.html" aria-label="SDDP · ${t('nav.projects')}">SDDP</a>
+        ${projectContext ? `
+          <select id="projectSelect" aria-label="${t('project.heading')}" disabled></select>
+          <select id="environmentSelect" aria-label="${t('shell.environment')}">${environmentOptions()}</select>
+        ` : ''}
         <nav class="main-nav" aria-label="${t('shell.mainNav')}">
-          ${NAV.map(item => `<a href="${item.href}"${item.page === page ? ' aria-current="page"' : ''}>${t(item.label)}</a>`).join('')}
+          ${!projectContext ? `<a href="/index.html"${page === 'projects' ? ' aria-current="page"' : ''}>${t('nav.projects')}</a>` : ''}
+          ${page !== 'project' ? `<a id="help-link" href="/help.html${helpTopics[page] ? '#' + helpTopics[page] : ''}"${page === 'help' ? ' aria-current="page"' : ''}>${t('help.title')}</a>` : ''}
+          <a href="/settings.html"${page === 'settings' ? ' aria-current="page"' : ''}>${t('settings.heading')}</a>
         </nav>
-        <label class="context-field language-field"><span>${t('shell.language')}</span>
-          <select id="languageSelect" aria-label="${t('shell.language')}">${languageOptions()}</select>
-        </label>
+        <select id="languageSelect" aria-label="${t('shell.language')}">${languageOptions()}</select>
       </header>
-      <div class="context-bar">
-        ${page !== 'projects'
-          ? `<label class="context-field"><span>${t('shell.environment')}</span><select id="environmentSelect" aria-label="${t('shell.environment')}">
-              ${environmentOptions()}
-            </select></label>`
-          : `<span class="context-note">${t('shell.projectsHint')}</span>`}
-        <output id="status" class="status" role="status" aria-live="polite"></output>
-      </div>`;
+      ${page !== 'project' ? '<output id="status" class="status shell-status" role="status" aria-live="polite"></output>' : ''}`;
     document.getElementById('languageSelect')?.addEventListener('change', event => window.I18N.setLanguage(event.target.value));
   }
 
   function bindControls() {
     document.getElementById('environmentSelect')?.addEventListener('change', event => setEnvironment(event.target.value));
+    document.getElementById('projectSelect')?.addEventListener('change', event => location.assign(projectUrl(event.target.value)));
   }
 
   function notify() {
@@ -300,6 +333,8 @@
 
   function setProject(projectId, options = {}) {
     state.projectId = projectId || '';
+    const select = document.getElementById('projectSelect');
+    if (select) select.value = state.projectId;
     write('sddp.projectId', state.projectId);
     syncUrl();
     if (options.notify !== false) notify();
@@ -322,6 +357,12 @@
     if (!state.projects.some(project => project.id === state.projectId)) {
       setProject(state.projects[0]?.id || '', { notify: false });
     }
+    const select = document.getElementById('projectSelect');
+    if (select) {
+      select.replaceChildren(...state.projects.map(item => new Option(item.name, item.id)));
+      select.disabled = !state.projects.length;
+      select.value = state.projectId;
+    }
     return state.projects;
   }
 
@@ -336,16 +377,29 @@
   async function init() {
     renderShell();
     bindControls();
+    await loadBrowserSession().catch(()=>{});
+    let projectsLoaded = false;
     try {
       await refreshProjects();
+      projectsLoaded = true;
       await refreshEnvironments();
     } catch (error) {
       status(error.message, 'error');
     }
     syncUrl();
+    import('/help.js').then(({ mountHelp }) => mountHelp({
+      page: document.body.dataset.page,
+      topic: helpTopics[document.body.dataset.page],
+      subject: browserSession?.subject,
+      projectsLoaded,
+      read,
+      write,
+    })).catch(() => {});
   }
 
   window.SDDP = {
+    sessionFetch,
+    errorMessage,
     state,
     api,
     projectBase,

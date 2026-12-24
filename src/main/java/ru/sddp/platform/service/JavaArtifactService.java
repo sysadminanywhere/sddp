@@ -49,6 +49,27 @@ public class JavaArtifactService {
         this.mapper = mapper;
     }
 
+    public String generatorFingerprint() {
+        try {
+            var digest=MessageDigest.getInstance("SHA-256");
+            for (String resource : List.of("/templates/proxy-adapter.java.ftl","/templates/java-artifact-pom.xml.ftl",
+                    "/schemas/ir-schema.json","/ru/sddp/platform/service/CodeGenerationService.class",
+                    "/ru/sddp/platform/service/IntermediateRepresentationBuilder.class","/ru/sddp/platform/service/JavaArtifactService.class",
+                    "/ru/sddp/platform/service/FlatJavaDto.class","/ru/sddp/platform/service/JavaDoc.class",
+                    "/ru/sddp/platform/service/SnapshotExportService.class","/ru/sddp/platform/api/HttpOperation.class")) {
+                try (var stream=getClass().getResourceAsStream(resource)) {
+                    if (stream==null) throw new IllegalStateException("Generator resource is missing: "+resource);
+                    digest.update(MessageDigest.getInstance("SHA-256").digest(stream.readAllBytes()));
+                }
+            }
+            for (String version : List.of("version","spring-boot-version","jackson-2-version","resilience4j-version"))
+                digest.update(utf8(version+"="+build.get(version)+"\n"));
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("Cannot fingerprint the Java generator",ex);
+        }
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public byte[] build(CodegenModels.ArtifactRequest request) {
         if (!SourceVersion.isName(request.packageName()) || !SourceVersion.isIdentifier(request.clientName())

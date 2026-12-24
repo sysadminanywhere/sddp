@@ -26,6 +26,49 @@ import ru.sddp.platform.api.HttpOperation;
 import tools.jackson.databind.json.JsonMapper;
 
 class GeneratedMappingTest {
+    @Test void generatedHttpAdapterSendsIdempotencyKeyAndRoundedKopecks(@TempDir Path directory) throws Exception {
+        var mapper=new ObjectMapper();
+        var key=new java.util.concurrent.atomic.AtomicReference<String>();
+        var body=new java.util.concurrent.atomic.AtomicReference<String>();
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/payments",exchange->{
+            try (exchange) {
+                key.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+                body.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
+                exchange.sendResponseHeaders(204,-1);
+            }
+        });
+        server.start();
+        try {
+            var config=new Configuration(Configuration.VERSION_2_3_34);
+            config.setClassLoaderForTemplateLoading(getClass().getClassLoader(),"templates");
+            var source=new StringWriter();
+            var http=Map.of("method","POST","hasBody",true,"bodyRequired",true,"pathParameters",List.of(),
+                "queryParameters",List.of(),"structuredQuery",false,"formBody",false,
+                "idempotency",true,"idempotencyRequired",true);
+            config.getTemplate("proxy-adapter.java.ftl").process(Map.of("package_name","example","client_name","PaymentClient",
+                "base_url","http://127.0.0.1:"+server.getAddress().getPort(),"target_endpoint","/payments",
+                "methods",List.of(Map.of("name","send","javadoc","")),"mapping_json",
+                """
+                {"transformations":[{"type":"RUBLES_TO_KOPECKS","from":"$.rubles","to":"$.amount"}]}
+                ""","timeout_ms",5000,"retries",1,"http",http,"security_jwt",false),source);
+            var file=directory.resolve("PaymentClient.java");
+            Files.writeString(file,source.toString());
+            assertEquals(0,ToolProvider.getSystemJavaCompiler().run(null,null,null,"-classpath",
+                System.getProperty("java.class.path"),"-d",directory.toString(),file.toString()),source.toString());
+            try (var loader=new java.net.URLClassLoader(new java.net.URL[]{directory.toUri().toURL()},getClass().getClassLoader())) {
+                var type=loader.loadClass("example.PaymentClient");
+                var client=type.getConstructor(RestClient.Builder.class,ObjectMapper.class).newInstance(RestClient.builder(),mapper);
+                var send=type.getMethod("send",Object.class,String.class);
+                send.invoke(client,Map.of("rubles",new java.math.BigDecimal("12.345")),"payment-1");
+                assertEquals("payment-1",key.get());
+                assertEquals(1235,mapper.readTree(body.get()).get("amount").asLong());
+                assertInstanceOf(IllegalArgumentException.class,assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    ()->send.invoke(client,Map.of("rubles",new java.math.BigDecimal("1e30")),"payment-2")).getCause());
+            }
+        } finally { server.stop(0); }
+    }
+
     @Test void generatedJwtAdapterRequiresBearerTokenConstructor() throws Exception {
         var config = new Configuration(Configuration.VERSION_2_3_34);
         config.setClassLoaderForTemplateLoading(getClass().getClassLoader(), "templates");
