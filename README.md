@@ -1,5 +1,11 @@
 # SDDP — Spec-Driven Development Platform
 
+![Static Badge](https://img.shields.io/badge/version-1.0-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Java](https://img.shields.io/badge/java-21-orange)
+![Spring Boot](https://img.shields.io/badge/spring%20boot-4-brightgreen)
+![Sysadmin Anywhere](https://img.shields.io/docker/pulls/sysadminanywhere/sddp)
+
 > **Design integration topologies and generate Java REST clients from their contracts.**
 
 SDDP is an MIT-licensed platform for **spec-driven integration development**. Define services, JSON Schema contracts, and environment-specific connections. Build a validated intermediate representation (IR) and generate clients for supported connections.
@@ -213,7 +219,7 @@ To install from Docker Hub, select an image tag that has already been published.
 ```bash
 export POSTGRES_PASSWORD='<strong password>'
 export IMAGE_NAME=docker.io/<owner>/sddp
-export IMAGE_TAG=0.5.0   # replace with a published tag
+export IMAGE_TAG=1.0.0   # replace with a published tag
 
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --no-build
@@ -228,8 +234,8 @@ Upgrades rebuild (`--build`) or pull (`--no-build`) the image and let Flyway mig
 1. Build and push the image to a registry the cluster can pull from:
 
    ```bash
-   docker build -t registry.example.com/sddp:0.5.0 .
-   docker push registry.example.com/sddp:0.5.0
+   docker build -t registry.example.com/sddp:1.0.0 .
+   docker push registry.example.com/sddp:1.0.0
    ```
 
 2. Create the namespace and the database password secret:
