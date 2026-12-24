@@ -1,3 +1,5 @@
+![Sysadmin Anywhere](https://img.shields.io/docker/pulls/sysadminanywhere/sddp)
+
 # SDDP — Spec-Driven Development Platform
 
 > **Design integration topologies and generate Java REST clients from their contracts.**
