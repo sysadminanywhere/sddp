@@ -123,7 +123,7 @@ try {
     const plan=randomUUID();
     assert.match(project.id,/^[a-f0-9-]{36}$/);
     assert.match(prodReview.id,/^[a-f0-9-]{36}$/);
-    execFileSync('docker',['exec','sddp-e0-policy-db','psql','-U','sddp','-d',process.env.SDDP_TEST_DB_NAME,
+    execFileSync('docker',['exec',process.env.SDDP_TEST_DB_CONTAINER ?? 'sddp-e0-policy-db','psql','-U','sddp','-d',process.env.SDDP_TEST_DB_NAME,
       '-v','ON_ERROR_STOP=1','-c',`insert into rfc_delivery_plans(id,project_id,review_id,digest,payload,confirmed_at)
       values ('${plan}','${project.id}','${prodReview.id}','fixture','{}',clock_timestamp());
       insert into rfc_delivery_actions(plan_id,action_no,marker,kind,payload,status)

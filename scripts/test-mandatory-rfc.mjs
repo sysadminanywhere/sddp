@@ -7,7 +7,7 @@ const origin=process.env.SDDP_TEST_ORIGIN ?? 'http://127.0.0.1:18750';
 assert.ok(['localhost','127.0.0.1'].includes(new URL(origin).hostname));
 const database=process.env.SDDP_TEST_DB_NAME ?? 'sddp';
 function sql(query) {
-  return execFileSync('docker',['exec','sddp-e0-policy-db','psql','-U','sddp','-d',database,
+  return execFileSync('docker',['exec',process.env.SDDP_TEST_DB_CONTAINER ?? 'sddp-e0-policy-db','psql','-U','sddp','-d',database,
     '-v','ON_ERROR_STOP=1','-Atc',query],{encoding:'utf8'}).trim();
 }
 async function token(subject,project,approval) {

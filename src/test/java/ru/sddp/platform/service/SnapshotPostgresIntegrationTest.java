@@ -66,14 +66,55 @@ class SnapshotPostgresIntegrationTest extends SnapshotIntegrationTest {
     private static final String USER = Objects.requireNonNullElse(System.getenv("SddP_DB_USERNAME"), "sddp");
     private static final String PASSWORD = Objects.requireNonNullElse(System.getenv("SddP_DB_PASSWORD"), "sddp");
 
+    private static final UUID LEGACY_PROJECT = UUID.randomUUID();
+    private static final UUID LEGACY_CONNECTION = UUID.randomUUID();
+
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) throws Exception {
         try (var connection = DriverManager.getConnection(URL, USER, PASSWORD); var statement = connection.createStatement()) {
             statement.execute("CREATE SCHEMA " + SCHEMA);
         }
-        properties.add("spring.datasource.url", () -> URL + (URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
+        String url = URL + (URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+        // Spring Boot must finish the upgrade itself, with real V8 data present.
+        var baseline = org.flywaydb.core.Flyway.configure().dataSource(url, USER, PASSWORD)
+            .schemas(SCHEMA).target("8").load();
+        baseline.migrate();
+        assertEquals("8", baseline.info().current().getVersion().getVersion());
+        try (var connection = DriverManager.getConnection(url, USER, PASSWORD); var statement = connection.createStatement()) {
+            statement.execute("""
+                INSERT INTO projects(id,name) VALUES ('%1$s','Legacy V8');
+                INSERT INTO project_environments(project_id,code,name,is_protected)
+                  VALUES ('%1$s','PROD','Production',true);
+                INSERT INTO services(project_id,name,service_type)
+                  VALUES ('%1$s','Orders','CORE'), ('%1$s','Billing','CORE');
+                INSERT INTO service_apis(service_id,name,version,request_schema)
+                  SELECT id,'Charge','1','{"type":"object"}' FROM services WHERE name='Billing';
+                INSERT INTO topology_connections(id,project_id,environment,source_service_id,target_service_id,
+                    target_api_id,transport_type,connection_settings)
+                  SELECT '%2$s','%1$s','PROD',s.id,a.service_id,a.id,'REST',
+                    '{"host":"billing","port":8080,"target_endpoint":"/charge"}'
+                  FROM services s CROSS JOIN service_apis a WHERE s.name='Orders';
+                """.formatted(LEGACY_PROJECT, LEGACY_CONNECTION));
+        }
+        properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> USER);
         properties.add("spring.datasource.password", () -> PASSWORD);
+    }
+
+    @Test void upgradesV8WithoutLosingTopologyOrProtection() {
+        assertEquals(1, overviewDb.queryForObject("""
+            select count(*) from topology_connections c
+            join projects p on p.id=c.project_id
+            join project_environments e on e.project_id=p.id and e.code=c.environment
+            join services s on s.id=c.source_service_id
+            join services t on t.id=c.target_service_id
+            join service_apis a on a.id=c.target_api_id and a.service_id=t.id
+            where p.id=? and c.id=? and p.name='Legacy V8' and e.code='PROD' and e.is_protected
+              and s.name='Orders' and t.name='Billing' and a.name='Charge' and a.version='1'
+              and a.request_schema->>'type'='object' and c.connection_settings->>'target_endpoint'='/charge'
+            """, Integer.class, LEGACY_PROJECT, LEGACY_CONNECTION));
+        assertTrue(overviewDb.queryForObject(
+            "select max(version::int) from flyway_schema_history where success", Integer.class) >= 42);
     }
 
     @Test void projectOverviewTracksReviewAndDeliveryInTheirEnvironment() {

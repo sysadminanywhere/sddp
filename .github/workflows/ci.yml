@@ -83,13 +83,23 @@ jobs:
           SddP_DB_USERNAME: sddp
           SddP_DB_PASSWORD: sddp
 
-      - name: Verify snapshots and the OpenAPI pilot against PostgreSQL
+      - name: Verify V8 upgrade, snapshots and OpenAPI against PostgreSQL
         run: mvn -B -Dtest=SnapshotPostgresIntegrationTest test
         env:
           SDDP_POSTGRES_IT: "true"
           SddP_DB_URL: jdbc:postgresql://localhost:5432/sddp
           SddP_DB_USERNAME: sddp
           SddP_DB_PASSWORD: sddp
+
+      - name: Verify OIDC, RFC delivery recovery, MCP, AI design and both semantic rankers
+        timeout-minutes: 15
+        env:
+          SDDP_TEST_BROWSER: "1"
+          SDDP_BROWSER_CHANNEL: chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/architecture" --no-audit --no-fund playwright@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/architecture/node_modules"
+          node scripts/test-architecture.mjs
 
       - name: Verify RFC revisions and architecture proposals
         env:
