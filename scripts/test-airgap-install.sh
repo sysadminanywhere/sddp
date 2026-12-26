@@ -18,8 +18,10 @@ export IMAGE_NAME="${image%:*}" IMAGE_TAG="${image##*:}" SDDP_POSTGRES_IMAGE="$p
 work=$(mktemp -d -t sddp-airgap.XXXXXXXX)
 [[ "$work" == /tmp/sddp-airgap.* ]]
 kit="$work/kit"
-source_compose=(docker compose -p "${project}-source" --env-file "$kit/images.env" -f "$kit/compose.yml")
-compose=(docker compose -p "$project" --env-file "$kit/images.env" -f "$kit/compose.yml" -f "$kit/compose.airgap.yml")
+# All probes use the Compose network. Leave host port 8080 available to other applications.
+printf 'services:\n  app:\n    ports: !reset []\n' > "$work/no-host-ports.yml"
+source_compose=(docker compose -p "${project}-source" --env-file "$kit/images.env" -f "$kit/compose.yml" -f "$work/no-host-ports.yml")
+compose=(docker compose -p "$project" --env-file "$kit/images.env" -f "$kit/compose.yml" -f "$kit/compose.airgap.yml" -f "$work/no-host-ports.yml")
 restore_compose=("${compose[@]}" -f "$work/compose.restore.yml")
 orders_fixture="${project}-orders"
 kafka_fixture="${project}-kafka"

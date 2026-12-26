@@ -132,6 +132,16 @@ try {
   }
   dimensionChanged = true;
   await api(semantic, { status: 422 });
+  // ARRAY bypasses DISTINCT for single-passage objects. Shared keys must still produce distinct hits.
+  const simple = '/' + other + '/knowledge';
+  await put(simple, 'another', 'Private scope', 'SENTINEL reimburse the customer');
+  await put(simple, 'unrelated', 'Other', 'Unrelated text');
+  assert.equal((await api(simple + '/semantic', { method: 'POST' })).body.pending, 0);
+  const simpleQuery = simple + '/search?q=reverse+a+payment&mode=SEMANTIC';
+  assert.deepEqual((await api(simpleQuery)).body.map(row => row.id), ['another', 'private', 'unrelated']);
+  dimensionChanged = false;
+  await api(simpleQuery, { status: 422 });
+  dimensionChanged = true;
   const start = seen.length;
   let release;
   hold = new Promise(resolve => { release = resolve; });

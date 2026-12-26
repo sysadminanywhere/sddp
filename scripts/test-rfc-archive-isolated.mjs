@@ -4,6 +4,7 @@ import {readFile,writeFile} from 'node:fs/promises';
 
 const origin=process.env.SDDP_TEST_ORIGIN;
 const issuer=process.env.SDDP_TEST_IDP_ISSUER;
+const receiptPath=process.env.SDDP_TEST_ARCHIVE_RECEIPT ?? '/qa/rfc-result.json';
 async function token(subject,project,approval) {
   const params=new URLSearchParams({subject});
   if (project) params.set('project',project);
@@ -38,7 +39,7 @@ async function project(name) {
 }
 
 if (process.argv[2]==='restore') {
-  const {source,review,importedPath,baseline,object}=JSON.parse(await readFile('/qa/rfc-result.json','utf8'));
+  const {source,review,importedPath,baseline,object}=JSON.parse(await readFile(receiptPath,'utf8'));
   const reopened=(await api(source.path+'/rfc-reviews/'+review)).body;
   assert.equal(reopened.status,'APPROVED');
   const state=(await api(source.path+'/rfc-reviews/'+review+'/delivery')).body;
@@ -93,5 +94,5 @@ const reopened=(await api(source.path+'/rfc-reviews/'+review.id)).body;
 assert.equal(reopened.status,'APPROVED');
 const state=(await api(source.path+'/rfc-reviews/'+review.id+'/delivery')).body;
 assert.equal(state.available,false);
-await writeFile('/qa/rfc-result.json',JSON.stringify({source,sourceSpec,review:review.id,importedPath,baseline,object:destination.service}));
+await writeFile(receiptPath,JSON.stringify({source,sourceSpec,review:review.id,importedPath,baseline,object:destination.service}));
 console.log('Imported and opened all four live architecture references. Rejected cross-project mapping atomically and reopened the source approval.');

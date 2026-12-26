@@ -77,7 +77,7 @@ try {
       const page=await browser.newPage({baseURL:origin.origin});
       page.setDefaultTimeout(12_000);
       await page.goto('/oauth2/authorization/sddp');
-      await page.getByText('Design a project with AI',{exact:true}).click();
+      await page.getByRole('button',{name:'Design a project with AI',exact:true}).click();
       await page.getByLabel('Describe the project and the integration you want to design').fill(prompt);
       const generate=page.getByRole('button',{name:'Generate project preview'});
       const create=page.getByRole('button',{name:'Create project and draft RFC'});

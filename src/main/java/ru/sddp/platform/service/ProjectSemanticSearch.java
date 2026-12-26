@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -60,26 +61,28 @@ public class ProjectSemanticSearch {
 
     public enum Ranking { ARRAY, PGVECTOR }
 
-    // Only the two constant expressions below are interpolated. The provider normalizes both vectors.
+    // Interpolate only fixed SQL fragments. The provider normalizes both vectors.
+    // Paired target-list SRFs stream components through ProjectSet, without materializing
+    // two FunctionScan tuplestores for every embedding. Cardinalities are checked below.
     private static final String ARRAY_SCORE = """
         (select sum(x::double precision * y::double precision)
-         from unnest(e.embedding, q.v) as component(x,y))
+         from (select unnest(e.embedding) as x, unnest(q.v) as y) component)
         """;
     private static final String VECTOR_SCORE = "-(e.embedding::vector <#> q.v::vector)";
     private static final String TOP_MATCHES = """
         with best as (
-            select distinct on (p.object_no) p.object_no, p.pos,
+            select %s p.object_no, p.pos,
                    e.embedding_key is null as missing,
                    case when cardinality(e.embedding) = cardinality(q.v) then %s end as score
             from unnest(?::text[], ?::integer[]) with ordinality as p(key,object_no,pos)
             cross join (select ?::real[] as v) q
             left join project_knowledge_embeddings e on e.project_id=? and e.embedding_key=p.key
-            order by p.object_no, score desc nulls first, p.pos
+            %s
         )
         select pos, missing, score from best order by score desc nulls first, object_no limit 40
         """;
 
-    private record Candidate(String key, Passage passage) {}
+    private record Candidate(String key, String identity, Passage passage) {}
 
     private final Ranking ranking;
     private final JdbcTemplate db;
@@ -225,16 +228,16 @@ public class ProjectSemanticSearch {
 
     public List<Map<String,Object>> search(UUID projectId, String query) {
         requireEnabled();
-        var passages = passages(projectId);
-        if (passages.isEmpty()) return List.of();
-        if (!new java.util.HashSet<>(cachedKeys(projectId)).containsAll(passages.keySet()))
-            throw stale();
+        var candidates = new ArrayList<Candidate>();
+        forEachPassage(projectId, (key, item) -> candidates.add(new Candidate(key, item.identity(), item)));
+        if (candidates.isEmpty()) return List.of();
+        var known = new java.util.HashSet<>(cachedKeys(projectId));
+        for (var candidate : candidates)
+            if (!known.contains(candidate.key())) throw stale();
         Float[] queryVector = provider.embed(List.of(query)).getFirst();
         // A key may belong to multiple objects. Assign stable ordinals using the Java API's tie order,
         // independent of the database collation and the order in which the join returns rows.
-        var candidates = new ArrayList<Candidate>();
-        passages.forEach((key, group) -> group.forEach(item -> candidates.add(new Candidate(key, item))));
-        candidates.sort(Comparator.comparing((Candidate item) -> item.passage().identity())
+        candidates.sort(Comparator.comparing(Candidate::identity)
             .thenComparingInt(item -> item.passage().offset()).thenComparing(item -> item.passage().body()));
         String[] keys = new String[candidates.size()];
         Integer[] objects = new Integer[keys.length];
@@ -242,13 +245,17 @@ public class ProjectSemanticSearch {
         String previous = null;
         for (int i = 0; i < keys.length; i++) {
             var candidate = candidates.get(i);
-            String identity = candidate.passage().identity();
+            String identity = candidate.identity();
             if (!identity.equals(previous)) number++;
             previous = identity;
             keys[i] = candidate.key();
             objects[i] = number;
         }
-        String sql = TOP_MATCHES.formatted(ranking == Ranking.PGVECTOR ? VECTOR_SCORE : ARRAY_SCORE);
+        // The bounded top-N shortcut only helped ARRAY in the paired REST benchmark.
+        boolean grouped = ranking == Ranking.PGVECTOR || number != candidates.size();
+        String sql = TOP_MATCHES.formatted(grouped ? "distinct on (p.object_no)" : "",
+            ranking == Ranking.PGVECTOR ? VECTOR_SCORE : ARRAY_SCORE,
+            grouped ? "order by p.object_no, score desc nulls first, p.pos" : "");
         return db.query(connection -> {
             var statement = connection.prepareStatement(sql);
             statement.setArray(1, connection.createArrayOf("text", keys));
@@ -283,7 +290,7 @@ public class ProjectSemanticSearch {
 
     private Map<String,String> inputs(UUID projectId) {
         Map<String,String> inputs = new LinkedHashMap<>();
-        passages(projectId).forEach((key, items) -> inputs.put(key, items.getFirst().input()));
+        forEachPassage(projectId, (key, item) -> inputs.putIfAbsent(key, item.input()));
         return inputs;
     }
 
@@ -298,29 +305,31 @@ public class ProjectSemanticSearch {
         return List.copyOf(keys);
     }
 
-    private Map<String,List<Passage>> passages(UUID projectId) {
-        Map<String,List<Passage>> passages = new LinkedHashMap<>();
+    private void forEachPassage(UUID projectId, BiConsumer<String, Passage> consumer) {
+        // digest() resets its state. Keep one instance per scan, never shared across requests.
+        MessageDigest hash;
+        try {
+            hash = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+        byte[] prefix = (provider.identity() + "\n").getBytes(StandardCharsets.UTF_8);
         db.query(CORPUS, row -> {
             String body = java.util.Objects.requireNonNullElse(row.getString("body"), "");
             int offset = 0;
             do {
-                String chunk = prefix(body.substring(offset), CHUNK_SIZE);
+                int end = offset;
+                for (int n = 0; n < CHUNK_SIZE && end < body.length(); n++)
+                    end += Character.charCount(body.codePointAt(end));
+                String chunk = body.substring(offset, end);
                 var passage = new Passage(row.getString("kind"), row.getString("id"), row.getString("title"),
                     chunk, row.getString("service_id"), row.getString("environment"), offset);
-                passages.computeIfAbsent(key(passage.input()), ignored -> new ArrayList<>()).add(passage);
+                hash.update(prefix);
+                String key = HexFormat.of().formatHex(hash.digest(passage.input().getBytes(StandardCharsets.UTF_8)));
+                consumer.accept(key, passage);
                 offset += chunk.length();
             } while (offset < body.length());
         }, projectId, projectId, projectId, projectId, projectId);
-        return passages;
-    }
-
-    private String key(String input) {
-        try {
-            var hash = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(hash.digest((provider.identity() + "\n" + input).getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException(ex);
-        }
     }
 
     private static String prefix(String text, int limit) {
